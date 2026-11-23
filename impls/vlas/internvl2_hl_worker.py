@@ -128,6 +128,9 @@ def main():
                     raise ValueError('update_hl sent to an inference-only HL worker (no --train-config).')
                 trainer.hl_dataset_dir = Path(request['hl_dataset_dir']) if request.get('hl_dataset_dir') else None
                 info = trainer.update_hl(global_step=request.get('global_step'))
+                # Hand the update's activation peak back to the driver: the worker otherwise keeps it cached
+                # (~47 GB) between updates, which is what stops two YAY cells sharing a GPU.
+                torch.cuda.empty_cache()
                 conn.send(dict(info={k: float(v) for k, v in (info or {}).items()
                                      if isinstance(v, (int, float, bool))}))
                 continue
@@ -136,6 +139,7 @@ def main():
                     raise ValueError('save_checkpoint sent to an inference-only HL worker (no --train-config).')
                 path = trainer.save_checkpoint(request['out_root'], int(request['step']),
                                                keep_last=int(request.get('keep_last', 0)))
+                torch.cuda.empty_cache()
                 conn.send(dict(path=None if path is None else str(path)))
                 continue
             if cmd != 'generate':

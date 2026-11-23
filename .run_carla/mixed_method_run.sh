@@ -64,7 +64,10 @@ case "$METHOD" in
     export XLA_PYTHON_CLIENT_MEM_FRACTION="${YAY_JAX_MEM_FRACTION:-0.30}"
     export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
     METHOD_ARGS=(--hl-gpu 0 --train-mode rl --critic-mode none --save-buffer false)
-    TAIL_ARGS=()
+    # Memory only, not the recipe: the HL batch stays 64 rows and update_hl sums micro-batch gradients
+    # normalised by total tokens, so micro-batch 4 gives the same update as 8 (to bf16 rounding) at about
+    # half the activation peak (27.6 vs 50-54 GB) -- with the worker's empty_cache, two YAY cells fit on one GPU.
+    TAIL_ARGS=(-- --agent.steervla.hl_micro_batch_size="${YAY_HL_MICRO_BATCH:-4}")
     ;;
   *) echo "[mixed_run] ABORT: METHOD must be residual or yay, got $METHOD" >&2; exit 2 ;;
 esac
