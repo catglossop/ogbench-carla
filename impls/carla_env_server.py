@@ -188,6 +188,10 @@ def main(_argv):
 
     carla_config = _load_carla_config(FLAGS.carla_config)
     env = _make_env(carla_config, FLAGS.route)
+    if os.environ.get("COLLECT_EVERYFRAME_DIR"):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from everyframe_capture import install as _install_everyframe
+        _install_everyframe(env, os.environ["COLLECT_EVERYFRAME_DIR"])
     include_simlingo = FLAGS.leaderboard_agent == "simlingo"
 
     # Signal readiness with action_space metadata.

@@ -190,6 +190,18 @@ flags.DEFINE_string(
     "Save directory.",
 )
 flags.DEFINE_string("restore_path", None, "Restore path for JAX agents.")
+flags.DEFINE_bool(
+    "residual_frozen_eval",
+    False,
+    "Residual RL only: evaluate restored weights (--restore_path/--restore_epoch) without training. Starts in "
+    "the eval phase (no updates), seeds the first episode like a post-training eval episode, and evaluates the "
+    "residual warmup/ramp/active schedule at step + --residual_frozen_eval_step, i.e. at full post-training "
+    "authority. Use with --eval_mode (not --eval_only, which forces greedy CoT).",
+)
+flags.DEFINE_integer(
+    "residual_frozen_eval_step", 10000,
+    "Step offset for the residual schedule under --residual_frozen_eval (the training budget the weights came from).",
+)
 flags.DEFINE_integer("restore_epoch", None, "Restore epoch.")
 flags.DEFINE_string(
     "pretrained_critic", None,
@@ -5672,6 +5684,10 @@ def run_online_residual(
     updates_per_step = int(config["updates_per_step"])
     capacity = int(config["buffer_capacity"])
     debug_task = bool(config.get("debug_task", False))
+    def _sched_step(step: int) -> int:
+        # --residual_frozen_eval: evaluate the warmup/ramp/active schedule at the post-training step.
+        return int(step) + (int(FLAGS.residual_frozen_eval_step) if FLAGS.residual_frozen_eval else 0)
+
     enable_updates = False if FLAGS.eval_only else (bool(FLAGS.enable_updates) if FLAGS.enable_updates is not None else bool(config["enable_updates"]))
     if base_only:
         print("[main_carla] base_only=True: rolling out the frozen base policy (no RL).", flush=True)
@@ -5904,11 +5920,32 @@ def run_online_residual(
         chunks = np.tile(np.asarray(bc, dtype=np.float32).reshape(1, -1), (n_cand, 1))
         return base_cands, _encode_state(o, None), chunks, None
 
+    if FLAGS.residual_frozen_eval:
+        if agent is None or FLAGS.restore_path is None:
+            raise ValueError("--residual_frozen_eval needs a residual agent restored via --restore_path/--restore_epoch.")
+        if not FLAGS.eval_mode:
+            raise ValueError("--residual_frozen_eval requires --eval_mode (frozen eval episodes replay carla_seed per eval seed).")
+        eval_phase = True
+        enable_updates = False
+        stop_reason = (f"frozen residual eval from {FLAGS.restore_path} params_{FLAGS.restore_epoch} "
+                       f"(no training; schedule at step+{FLAGS.residual_frozen_eval_step})")
+        _sd0 = int(_eval_seeds[0])
+        rng = jax.random.PRNGKey(_sd0)
+        if steervla_actor is not None:
+            steervla_actor.sampling_seed = _sd0
+        print(f"[main_carla] RESIDUAL FROZEN EVAL: {_n_eval_eps} episode(s); eval episode 1: "
+              f"carla_seed={_carla_seed} model seed={_sd0}", flush=True)
+        if int(run_carla_seed()) != int(_carla_seed):
+            # The entry's initial reset used a different sim seed: replay this run's carla_seed like an eval episode.
+            obs, _info = env.reset(seed=int(_carla_seed))
+            steervla_actor.reset_action_cache()
+            raw_holder["obs"] = obs
+
     # Initial base rep. cands feeds subtask-diversity logging. On resume the first step is
     # start_step+1, so gate OTF on the absolute step (not a hardcoded 1).
     first_step = start_step + 1
     rng, nk = jax.random.split(rng)
-    base_cands, x_cands, base_chunks, cands = _compute_base(obs, use_otf and first_step > warmup, nk)
+    base_cands, x_cands, base_chunks, cands = _compute_base(obs, use_otf and _sched_step(first_step) > warmup, nk)
 
     episode_return = 0.0
     debug_return = 0.0  # sum of the debug objective (-ego_speed) over the episode; only used when debug_task.
@@ -5956,10 +5993,10 @@ def run_online_residual(
                         flush=True,
                     )
                     break
-            scale_now = _residual_scale(step)
+            scale_now = _residual_scale(_sched_step(step))
             scale_j = jnp.asarray(scale_now, dtype=jnp.float32)
             # OTF selection needs a training critic -> active only past warmup (else execute base).
-            residual_active = agent is not None and step > warmup
+            residual_active = agent is not None and _sched_step(step) > warmup
             q_all: Optional[np.ndarray] = None
             winner_idx = 0
             expo_decision_log: dict[str, float] = {}
@@ -6029,7 +6066,7 @@ def run_online_residual(
             enc_time_acc.clear()  # collect this step's per-encoder timing breakdown
             t_base_start = time.time()
             next_base_cands, next_x_cands, next_base_chunks, next_cands = _compute_base(
-                next_obs, use_otf and step >= warmup, nk
+                next_obs, use_otf and _sched_step(step) >= warmup, nk
             )
             t_base_end = time.time()
 
@@ -6403,7 +6440,7 @@ def run_online_residual(
                     )
                 rng, nk = jax.random.split(rng)
                 base_cands, x_cands, base_chunks, cands = _compute_base(
-                    obs, use_otf and step + 1 > warmup, nk
+                    obs, use_otf and _sched_step(step + 1) > warmup, nk
                 )
             else:
                 obs = next_obs
@@ -6538,6 +6575,10 @@ def _run_residual_entry(config):
     # Bring CARLA up before JAX initializes its thread pool (forking afterwards can deadlock
     # the UE4 RenderThread). The reset below starts the simulator.
     env = _make_carla_env(carla_yaml, FLAGS.route, extra_carla_config=extra_carla or None)
+    if os.environ.get("COLLECT_EVERYFRAME_DIR") and not os.environ.get("CARLA_ENV_SUBPROCESS_PYTHON", "").strip():
+        # Clean frames + per-tick actions/annotations saved separately (subprocess envs install it in carla_env_server).
+        from everyframe_capture import install as _install_everyframe
+        _install_everyframe(env, os.environ["COLLECT_EVERYFRAME_DIR"])
     try:
         random.seed(run_train_seed())
         np.random.seed(run_train_seed())
