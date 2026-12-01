@@ -13,6 +13,15 @@ def safe(x):
  if x is None or isinstance(x,(str,int,float,bool)):return x
  return str(x)
 
+def _strip_sensor_images(info):
+ """Drop raw camera arrays from info['sensors'] (they duplicate the saved PNG frames; ~11 MB per row)."""
+ if not isinstance(info,dict) or not isinstance(info.get('sensors'),dict):return info
+ sens=dict(info['sensors'])
+ for k,v in list(sens.items()):
+  if isinstance(v,(tuple,list)) and len(v)==2 and isinstance(v[1],np.ndarray) and v[1].ndim>=2:
+   sens[k]=[v[0],f'stripped {tuple(v[1].shape)} array: see frames/*.png']
+ return dict(info,sensors=sens)
+
 def append(path,row):
  path.parent.mkdir(parents=True,exist_ok=True)
  with path.open('a') as f:f.write(json.dumps(safe(row),allow_nan=False)+'\n')
@@ -34,7 +43,7 @@ def install(env,root):
   policy_path=None
   if 'image' in obs:
    pp=root/'policy_frames'/f'episode{ep:03d}'/name;pp.parent.mkdir(parents=True,exist_ok=True);Image.fromarray(np.asarray(obs['image'],dtype=np.uint8).copy()).save(pp,compress_level=1);policy_path=str(pp.relative_to(root))
-  row=dict(episode=ep,observation_index=idx,image=str(dest.relative_to(root)),policy_image=policy_path,width=front.shape[1],height=front.shape[0],routing_command=obs.get('routing_command'),ego_state=obs.get('state'),reward=reward,terminated=bool(terminated),truncated=bool(truncated),info=info,**snapshot());append(root/'annotations'/f'episode{ep:03d}.jsonl',row);state['previous']=row;return row
+  row=dict(episode=ep,observation_index=idx,image=str(dest.relative_to(root)),policy_image=policy_path,width=front.shape[1],height=front.shape[0],routing_command=obs.get('routing_command'),ego_state=obs.get('state'),reward=reward,terminated=bool(terminated),truncated=bool(truncated),info=_strip_sensor_images(info),**snapshot());append(root/'annotations'/f'episode{ep:03d}.jsonl',row);state['previous']=row;return row
  def wrapped_reset(*args,**kwargs):
   result=reset(*args,**kwargs);state.update(episode=state['episode']+1,index=0);frame(result[0],result[1]);return result
  def wrapped_step(action,*args,**kwargs):

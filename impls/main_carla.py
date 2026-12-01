@@ -6040,6 +6040,22 @@ def run_online_residual(
             # actual pre-action model input for the CAST sample before taking the next step.
             cast_input_obs = raw_holder.get("obs", obs)
 
+            if os.environ.get("COLLECT_EVERYFRAME_DIR"):
+                # One row per env.step (aligned with capture/actions/episode001.jsonl): the base policy's
+                # waypoint chunk, the base control it maps to, the residual correction, and the executed control.
+                _rs_path = os.path.join(os.environ["COLLECT_EVERYFRAME_DIR"], "actions", "residual_steps.jsonl")
+                os.makedirs(os.path.dirname(_rs_path), exist_ok=True)
+                with open(_rs_path, "a") as _rs_f:
+                    _rs_f.write(json.dumps({
+                        "step": int(step),
+                        "base_chunk": np.asarray(base_chunk, dtype=np.float32).reshape(-1).tolist(),
+                        "base_control": np.asarray(winner_base, dtype=np.float32).reshape(-1).tolist(),
+                        "residual": (None if last_residual is None or not residual_active
+                                     else np.asarray(last_residual, dtype=np.float32).reshape(-1).tolist()),
+                        "executed_control": np.asarray(final, dtype=np.float32).reshape(-1).tolist(),
+                        "residual_scale": np.asarray(scale_now, dtype=np.float32).reshape(-1).tolist(),
+                        "residual_action_space": str(residual_space),
+                    }) + "\n")
             t_step_start = time.time()
             next_obs, reward, terminated, truncated, info = env.step(final)
             t_step_end = time.time()
