@@ -111,6 +111,26 @@ def main(_):
         return online + rest
 
     actor._hl_pools = shuffled_pools
+
+    # Per route the online share is only ~1-2 rows per rank, and the sampler rounds
+    # bad_fraction*cnt / precursor_fraction*n_bad deterministically -- with 0.9 that always gives
+    # 1 BAD + 0 GOOD, so GOOD rows would never be drawn. Stochastic rounding keeps the expected
+    # batch at the online-training ratios (bad 0.9, of which precursor 2/3).
+    orig_order = actor._order_online_entries
+
+    def sround(x):
+        return int(math.floor(x) + (np.random.random() < x - math.floor(x)))
+
+    def stochastic_order(entries, cnt, bad_fraction, precursor_fraction=-1.0):
+        if cnt <= 0 or bad_fraction < 0:
+            return orig_order(entries, cnt, bad_fraction, precursor_fraction)
+        k = sround(bad_fraction * cnt)
+        pf = precursor_fraction
+        if pf >= 0 and k > 0:
+            pf = sround(pf * k) / k
+        return orig_order(entries, cnt, k / cnt, pf)
+
+    actor._order_online_entries = stochastic_order
     model, dev = actor.hl.model, actor.hl_device
     params, masters, opt = actor._hl_params, actor._hl_master, actor._hl_optimizer
     ref = actor._hl_ref_model
@@ -223,20 +243,26 @@ def main(_):
         with torch.no_grad():
             for p, mw in zip(params, masters):
                 p.copy_(mw.to(p.dtype))
-        stats = torch.tensor([step_loss, kl_sum, sum(1 for r in recs if r["pool"] == "online"), total_tokens],
+        onl = [r for r in recs if r["pool"] == "online"]
+        n_dir = sum(1 for r in onl if r.get("label") == "BAD" and r.get("credit_source") != "precursor")
+        n_pre = sum(1 for r in onl if r.get("label") == "BAD" and r.get("credit_source") == "precursor")
+        stats = torch.tensor([step_loss, kl_sum, len(onl), total_tokens, n_dir, n_pre, len(onl) - n_dir - n_pre],
                              device=dev, dtype=torch.float64)
         dist.all_reduce(stats)
         dt = time.time() - t0
         if rank == 0:
             rec = {"step": step, "train/loss": stats[0].item() / world, "train/kl_to_ref": stats[1].item() / world,
                    "train/online_rows": stats[2].item(), "train/tokens": stats[3].item(), "train/grad_norm": gn,
+                   "batch/bad_direct": stats[4].item(), "batch/bad_precursor": stats[5].item(),
+                   "batch/good_or_unlabeled": stats[6].item(),
+                   "batch/replay": FLAGS.batch_size - stats[2].item(),
                    "train/lr": lr, "train/step_seconds": dt,
                    "train/mem_peak_gb": torch.cuda.max_memory_allocated(dev) / 1e9}
             wb.log(rec, step=step)
             log_f.write(json.dumps(rec) + "\n"); log_f.flush()
             if step % 10 == 0 or step == 1:
                 print(f"[ddp] step {step} loss {rec['train/loss']:.4f} kl {rec['train/kl_to_ref']:.3f} "
-                      f"gn {gn:.2f} lr {lr:.2e} online {int(stats[2].item())}/{FLAGS.batch_size} {dt:.1f}s "
+                      f"gn {gn:.2f} lr {lr:.2e} online {int(stats[2].item())}/{FLAGS.batch_size} (dir {int(stats[4].item())} pre {int(stats[5].item())} good {int(stats[6].item())}) {dt:.1f}s "
                       f"peak {rec['train/mem_peak_gb']:.0f}GB", flush=True)
         if step % FLAGS.val_every == 0 or step == FLAGS.steps:
             log_val(step)
