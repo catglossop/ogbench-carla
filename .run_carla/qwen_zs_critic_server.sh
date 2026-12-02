@@ -23,6 +23,12 @@ QWEN_NEED_MIB="${QWEN_NEED_MIB:-80000}"
 QWEN_STARTUP_SECS="${QWEN_STARTUP_SECS:-1800}"
 QWEN_LOG_DIR="${QWEN_LOG_DIR:-/raid/users/cglossop/sweep_results/qwen_zs_critic}"
 CAPTURE_REQUESTS="${CAPTURE_REQUESTS:-}"
+# Which critic preset this port must serve. scene_criteria_v2 = the README zero-shot critic (default);
+# scene_conservative_v1 = the conservative obstacle-waiting preset (qwen-critic CONSERVATIVE.md,
+# scripts/serve_conservative_bon.sh: policy candidates only, its own weights). status/start verify it.
+QWEN_PROMPT_PROFILE="${QWEN_PROMPT_PROFILE:-scene_criteria_v2}"
+case "$QWEN_PROMPT_PROFILE" in scene_criteria_v2|scene_conservative_v1) ;;
+  *) echo "[qwen_zs] ABORT: QWEN_PROMPT_PROFILE must be scene_criteria_v2 or scene_conservative_v1" >&2; exit 2 ;; esac
 URL="http://127.0.0.1:${QWEN_PORT}"
 PID_FILE="${QWEN_LOG_DIR}/server_${QWEN_PORT}.pid"
 LOG="${QWEN_LOG_DIR}/server_${QWEN_PORT}.log"
@@ -35,15 +41,21 @@ say() { echo "[qwen_zs $(date +%H:%M:%S)] $*"; }
 verify_health() {
   local body
   body=$(curl -fsS --max-time 10 "${URL}/health" 2>/dev/null) || return 2
-  python3 - "$body" <<'PY'
+  python3 - "$body" "$QWEN_PROMPT_PROFILE" <<'PY'
 import json, sys
 h = json.loads(sys.argv[1])
 want = {
     "adapter": None,
-    "prompt_profile": "scene_criteria_v2",
+    "prompt_profile": sys.argv[2],
     "traffic_rule_context": "original",
 }
 bad = [f"{k}={h.get(k)!r} (want {v!r})" for k, v in want.items() if h.get(k) != v]
+if sys.argv[2] == "scene_conservative_v1":
+    d = h.get("decision") or {}
+    for k, v in (("policy_candidates_only", True), ("require_stop_candidate", False),
+                 ("brake_if_none_accepted", False)):
+        if d.get(k) is not v:
+            bad.append(f"decision.{k}={d.get(k)!r} (want {v!r})")
 if (h.get("torch_compile") or {}).get("enabled") is not False:
     bad.append(f"torch_compile={h.get('torch_compile')!r} (want enabled=False)")
 if bad:
@@ -77,6 +89,13 @@ case "$MODE" in
     done
     say "starting on gpu ${QWEN_GPU}, port ${QWEN_PORT}; log ${LOG}"
     git -C "$QWEN_ROOT" log -1 --format='qwen-critic %H %s' > "${QWEN_LOG_DIR}/server_${QWEN_PORT}.commit" 2>/dev/null
+    if [ "$QWEN_PROMPT_PROFILE" = scene_conservative_v1 ]; then
+      # The preset script pins every scoring flag; a later --port overrides its default 18766.
+      CUDA_VISIBLE_DEVICES="$QWEN_GPU" HF_HOME="$QWEN_HF_HOME" HF_HUB_OFFLINE=1 \
+        setsid nohup bash "$QWEN_ROOT/scripts/serve_conservative_bon.sh" --port "$QWEN_PORT" \
+          ${CAPTURE_REQUESTS:+--capture-requests "$CAPTURE_REQUESTS"} \
+          > "$LOG" 2>&1 < /dev/null &
+    else
     # vlcritic is not installed into the venv, so the repo root goes on PYTHONPATH.
     CUDA_VISIBLE_DEVICES="$QWEN_GPU" HF_HOME="$QWEN_HF_HOME" HF_HUB_OFFLINE=1 \
     PYTHONPATH="$QWEN_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
@@ -92,6 +111,7 @@ case "$MODE" in
         --goal-weight 0.5 --progress-weight 1 --correctness-weight 0.5 \
         ${CAPTURE_REQUESTS:+--capture-requests "$CAPTURE_REQUESTS"} \
         > "$LOG" 2>&1 < /dev/null &
+    fi
     pid=$!
     echo "$pid" > "$PID_FILE"
     for _ in $(seq 1 $((QWEN_STARTUP_SECS / 10))); do
