@@ -77,17 +77,7 @@ SAVE_VIDEO_LOCAL="true"
 BASE_AGENT_CFG="impls/configs/steervla_dsrl_config.py"
 BASE_CARLA_CFG="impls/configs/carla_config.yaml"
 
-# Fail2Drive's custom static props (brickwall, walkingkid, ampel, autobahn,
-# dirt, graffiti, screenshot1/2, smiley, snow, stickers, walkingkidlarge) have
-# been copied into vanilla CARLA 0.9.16 at /home/carla/carla-0-9-16/CarlaUE4/Content/
-# (six asset packs: WallAssets, ImageAssets, StopOcclusions, AnimalVarietyPack,
-# FarmAnimalsPack, AfricanAnimalsPack). The vanilla 0.9.16 server registers them
-# via the standard *.Package.json discovery, so we don't need to switch CARLA_ROOT.
-#
-# Set FAIL2DRIVE_CARLA_ROOT in the env (or pass --fail2drive-carla-root) only if
-# you want to point Fail2Drive routes at a separate CARLA install (e.g. the
-# standalone 0.9.15 f2d_carla drop). Empty by default = stay on whatever
-# CARLA_ROOT is already set for every route.
+# Optional simulator root override for Fail2Drive routes.
 FAIL2DRIVE_CARLA_ROOT="${FAIL2DRIVE_CARLA_ROOT:-}"
 
 # --- from dev (master + surya/rl-token + cast_relabel) ---
@@ -616,11 +606,7 @@ if r"${EXPERT_CONTROLLER}":
 Path(r"${CARLA_CFG_TMP}").write_text(yaml.safe_dump(cfg, sort_keys=False))
 EOF
 
-# Resolve route source (bench2drive | fail2drive) via the registry, then only
-# override CARLA_ROOT if FAIL2DRIVE_CARLA_ROOT is explicitly set (e.g. you want
-# to point Fail2Drive routes at a separate 0.9.15 install). By default the
-# vanilla 0.9.16 install ships the Fail2Drive asset packs we copied in, so we
-# leave CARLA_ROOT alone and both benchmarks talk to the same server.
+# Apply a simulator root override only to Fail2Drive routes.
 ROUTE_SOURCE="$(GIT_LFS_SKIP_SMUDGE=1 uv run --locked --extra steervla --extra simlingo python -c 'import sys; from ogbench.carla.route_registry import find_route; print(find_route(sys.argv[1]).source)' "$ROUTE")"
 if [[ "$ROUTE_SOURCE" == "fail2drive" && -n "$FAIL2DRIVE_CARLA_ROOT" ]]; then
   if [[ ! -d "$FAIL2DRIVE_CARLA_ROOT" ]]; then

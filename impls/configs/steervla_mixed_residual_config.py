@@ -13,6 +13,5 @@ def get_config():
     actor.checkpoint = os.environ.get("OPENPI_CHECKPOINT", "")
     actor.hl_provider = "internvl2"
     actor.hl_checkpoint = os.environ.get("STEERVLA_HL_CHECKPOINT", "")
-    actor.simlingo_source_root = os.environ.get("SIMLINGO_SOURCE_ROOT", "")
     actor.hl_python = os.environ.get("STEERVLA_HL_PYTHON", sys.executable)
     return config

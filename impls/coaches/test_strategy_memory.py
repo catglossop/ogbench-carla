@@ -237,7 +237,7 @@ check("main_carla passes the step so it lands on the run timeline",
 import tempfile as _tf
 
 from coaches.cast_relabel import OnlineCastRelabelSession as _S
-from configs.steervla_cast_relabel_hl750x25_adaptive_config import get_config as _g
+from configs.steervla_cast_relabel_config import get_config as _g
 
 with _tf.TemporaryDirectory() as _td:
     _s = _S(_g().cast_relabel, save_dir=_td, action_chunk_steps=10)

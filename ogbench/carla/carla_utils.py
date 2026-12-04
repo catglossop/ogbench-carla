@@ -2028,17 +2028,13 @@ class CarlaBench2DriveWrapper(gymnasium.Env):
             })
         return out
 
-    # Keyword match on actor type_id for scenario obstacle props (e.g. Fail2Drive's
-    # "brickwall" roadblock asset pack -- see run_simlingo_fail2drive.sh's doc comment).
+    # Keywords in scenario obstacle blueprint IDs.
     _OBSTACLE_PROP_KEYWORDS = ("wall", "brick", "barrier", "roadblock")
 
     def nearest_obstacle_distance_m(self) -> Optional[float]:
         """Ground-truth XY distance from ego to the nearest scenario obstacle prop.
 
-        Ground truth (queries the actual CARLA actor list + transform), not a proxy
-        like speed -- more reliable for e.g. main_carla_teleop.py's auto_then_manual
-        mode deciding when to hand off from autonomous rollout to a human. Returns
-        None if the ego or no matching prop is currently in the world.
+        Returns None when the ego or a matching obstacle is absent.
 
         XY-only (ignores Z): Bench2Drive/Fail2Drive scenario obstacle props (e.g. the
         brickwall roadblock) are staged at a large, unrelated Z offset from the road
@@ -2069,7 +2065,7 @@ class CarlaBench2DriveWrapper(gymnasium.Env):
     def teleport_ego_to_obstacle(self, offset_m: float = 1.0) -> bool:
         """Teleport the ego to sit ``offset_m`` in front of the nearest obstacle prop.
 
-        Debug-only helper (main_carla_teleop.py's wall_snapshot mode) for visually
+        Use this when
         inspecting candidate-action diversity right at a scenario obstacle without
         driving the whole route there first. "Front" is measured surface-to-surface
         (wall face to ego front bumper) using both actors' bounding-box extents, and
@@ -2142,7 +2138,7 @@ class CarlaBench2DriveWrapper(gymnasium.Env):
         """Debug-only: drive straight (holding the ego's initial heading, bypassing
         the policy) until within ``target_distance_m`` (XY) of the nearest scenario
         obstacle prop, then brake to a stop right there -- or stop immediately if a
-        collision happens first. For main_carla_teleop.py's wall_snapshot mode:
+        collision happens first.
         driving via the policy is cautious around traffic/junctions and can take
         hundreds of decisions (or get stuck entirely) before reaching a distant
         obstacle; a raw straight-line drive is much faster when the obstacle sits
@@ -2213,8 +2209,7 @@ class CarlaBench2DriveWrapper(gymnasium.Env):
 
     def step_raw_control(self, throttle: float, steer: float, brake: float = 0.0) -> bool:
         """One ``manager.step_once()`` tick with a raw ``VehicleControl``, bypassing
-        the policy/action-format decoding entirely. Debug-only (main_carla_teleop.py
-        wall_snapshot video recording) -- lets the caller interleave driving ticks
+        the policy/action-format decoding. The caller can interleave driving ticks
         with its own policy queries (the policy itself lives client-side, not in
         this env subprocess), unlike drive_straight_until_close()'s single blocking
         call. Returns whether the episode is still running (False if it just

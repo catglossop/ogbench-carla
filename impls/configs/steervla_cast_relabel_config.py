@@ -21,6 +21,8 @@ Because CAST relabel is observational, the DSRL critic language feedback is disa
 spins up. Flip those back on if you also want live critic coaching.
 """
 
+import os
+
 import ml_collections
 
 from configs.steervla_dsrl_config import get_config as get_dsrl_config
@@ -194,23 +196,8 @@ def get_config():
             # ~14 GB and keeps the LLM transformer blocks + action/CoT heads trainable. Set to [] for
             # a full fine-tune. SteerVLAActor.setup prints the resulting trainable-param count.
             hl_freeze_regexes=[".*img.*", ".*embedder.*"],
-            # HL replay: mix a small amount of the ORIGINAL pretraining data into every HL update to
-            # stabilize the VLM backbone (prevent it forgetting general CoT/FAST as it fine-tunes on
-            # relabeled subtasks). Pre-extract the pools once with impls/vlas/extract_hl_replay.py:
-            #   python impls/vlas/extract_hl_replay.py \
-            #     --data-dir /scratch/current/cglossop/steervla_datasets \
-            #     --out-root /scratch/current/cglossop/steervla_hl_pools \
-            #     --actor-config pi05_steervla_cot_simplified_reasoning \
-            #     --proprio-norm true --include-ego-history false \
-            #     --dataset simlingo_dataset_all_img512_1116 --kind regular --supervise-fast true  --n 2000 \
-            #     --dataset simplified_reasoning_dataset    --kind hl      --supervise-fast false --n 2000
-            # Weights follow the steervla-pi mixture convention (per-source; normalized internally):
-            #   online 0.6 / simlingo 0.3 / simplified_reasoning 0.1.
-            # Supervision per source is baked into each pool's hl_samples.json by the extractor:
-            #   simlingo (kind=regular)          -> flow + FAST + reasoning + subtask (everything).
-            #   simplified_reasoning (kind=hl)   -> reasoning + subtask only (flow AND FAST masked).
-            # Leave hl_replay_pools empty (or hl_online_weight=1.0) to disable and train online-only.
-            hl_replay_root="/raid/users/cglossop/steervla_hl_pools",
+            # Optional offline replay pools for high-level updates.
+            hl_replay_root=os.environ.get("STEERVLA_HL_REPLAY_ROOT", ""),
             hl_online_weight=0.7,
             # Within the online cast_relabel share of each HL batch, bias the draw toward corrective
             # chunks: 0.8 -> 80% of the online slots come from the BAD / BAD(precursor) bucket

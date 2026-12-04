@@ -1,10 +1,4 @@
-"""Keyword-based subtask diversity utilities.
-
-Shared by best-of-N candidate sampling (main_carla.py) and the interactive
-candidate picker (main_carla_teleop.py) -- both need to tell candidates apart
-by their VLA-generated subtask text well enough to reject near-duplicates
-without needing real NLP.
-"""
+"""Compare candidate driving subtasks for best-of-N selection."""
 
 from __future__ import annotations
 

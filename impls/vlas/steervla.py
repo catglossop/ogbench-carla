@@ -5284,7 +5284,6 @@ def create_steervla_pi0_cot_sample_fn(
         actor_cls = MixedSteerVLAActor
         ctor_kw.update(
             hl_checkpoint=str(steervla_cfg["hl_checkpoint"]),
-            simlingo_source_root=str(steervla_cfg["simlingo_source_root"]),
             hl_python=str(steervla_cfg["hl_python"]),
         )
 

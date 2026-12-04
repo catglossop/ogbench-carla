@@ -25,7 +25,7 @@ def check(name, ok, detail=""):
 
 
 from coaches.cast_relabel import OnlineCastRelabelSession
-from configs.steervla_cast_relabel_hl750x25_adaptive_config import get_config
+from configs.steervla_cast_relabel_config import get_config
 
 print("\n[1] counters start clean and track outcomes")
 with tempfile.TemporaryDirectory() as td:

@@ -12,7 +12,7 @@ cd ogbench-carla
 GIT_LFS_SKIP_SMUDGE=1 uv sync --locked --python 3.11
 ```
 
-The lockfile installs the project’s Bench2Drive and Fail2Drive forks at pinned revisions. The FLUTE critic is included in `FLUTE/` from the `iclr` snapshot at `f6b59b7`. It has its own Python environment and lockfile.
+The lockfile installs Bench2Drive and Fail2Drive. Install the FLUTE critic separately if you want to use it in policy evaluation.
 
 ## Bench2Drive on CARLA 0.9.16
 
@@ -63,25 +63,49 @@ CARLA_ROOT="$FAIL2DRIVE_ROOT" .venv-carla-0915/bin/python smoke_test.py \
 
 Use `--steps` for a longer drive and `--output` to select the directory for leaderboard records. The default location is `exp/smoke`. The checks exercise the scenario, camera, and ego control. The output includes a camera frame. With `--expect-animal`, the check requires the XML’s animal blueprint to spawn and enter the front camera’s field of view, and saves the closest frame for visual inspection. For simultaneous runs, assign each one a distinct `--port` and `--display`.
 
-If you already have the separate Fail2Drive loose-content ZIP, `./install_f2d_content.sh "$CARLA_ROOT" /path/to/content.zip` overlays the custom props onto CARLA 0.9.16. Use the Fail2Drive simulator for the animal routes.
+## Train or evaluate a driving policy
 
-## Policy runs
-
-Install the optional policy dependencies in the Python 3.11 environment.
+Install the optional policy dependencies.
 
 ```bash
 GIT_LFS_SKIP_SMUDGE=1 uv sync --locked --extra steervla --extra simlingo
 ```
 
-Policy runs require the original actor checkpoints and, for a hierarchical InternVL2 actor, an external [simlingo-steervla checkout](https://github.com/skybhh19/simlingo-steervla/tree/f146ff15ff60f1aa38f4c47d1a93dfbe825ffdbf). Set `SIMLINGO_SOURCE_ROOT` to that checkout and `STEERVLA_HL_CHECKPOINT` to the InternVL2 high-level run or weights path. The hierarchical InternVL2 actor also needs `STEERVLA_LL_CHECKPOINT`. The hybrid actor uses an OpenPI low-level checkpoint supplied through `--steervla-checkpoint` and the associated `--steervla-actor-config`. HARP updates also require `GEMINI_API_KEY` and access to the replay pools referenced by the selected training configuration.
+Set `STEERVLA_HL_CHECKPOINT` and `STEERVLA_LL_CHECKPOINT` to the high-level and low-level checkpoint paths. Each path can point to a run directory or a weights file with its Hydra config. The hybrid policy uses an OpenPI low-level checkpoint instead. Set `OPENPI_CHECKPOINT` and select `impls/configs/steervla_mixed_eval_config.py` for that policy.
 
-Use `run_leaderboard.py` for frozen-policy evaluation. `--slots` pairs a local JAX device index with a CARLA Vulkan adapter index, for example `0:0`. The paper’s two main 16-route subsets are in `data/harp_flute_bench2drive.txt` and `data/harp_flute_fail2drive.txt`. Preview a run without loading weights or starting CARLA.
+For Fail2Drive, export `CARLA_ROOT="$FAIL2DRIVE_ROOT"` and `CARLA_ENV_SUBPROCESS_PYTHON="$PWD/.venv-carla-0915/bin/python"`. For Bench2Drive, use the CARLA 0.9.16 directory and leave `CARLA_ENV_SUBPROCESS_PYTHON` unset. Choose available GPU indices with `--train-gpu` and `--render-adapter`.
+
+### HARP hindsight training
+
+Set `GEMINI_API_KEY` for the hindsight reviewer. To train the high-level policy on one Fail2Drive route, run:
+
+```bash
+./run_carla.sh --agent-config impls/configs/simlingo_steervla_cast_relabel_train_config.py \
+  --route generalization-wall-1097 --train-mode rl --critic-mode none \
+  --eval-only false --enable-updates true --train-gpu 0 --render-adapter 0
+```
+
+Set `STEERVLA_HL_REPLAY_ROOT` if you have an offline high-level replay pool. HARP writes relabeled training samples and high-level checkpoints to the run directory.
+
+### FLUTE candidate selection
+
+Start the critic using the [FLUTE setup instructions](FLUTE/README.md), then run a frozen policy with candidate selection enabled.
+
+```bash
+./run_carla.sh --agent-config impls/configs/simlingo_steervla_qwen_bon_eval_config.py \
+  --route generalization-wall-1097 --train-mode rl --critic-mode none \
+  --eval-only true --enable-updates false --train-gpu 0 --render-adapter 0 \
+  --bon-qwen-select true --qwen-bon-url http://127.0.0.1:18765 \
+  -- --bon_qwen_label_source=subtask
+```
+
+### Benchmark route sets
+
+The paper's 16-route subsets are listed in `data/harp_flute_bench2drive.txt` and `data/harp_flute_fail2drive.txt`. To preview a leaderboard run, use:
 
 ```bash
 .venv/bin/python run_leaderboard.py --dry-run --routes @data/harp_flute_bench2drive.txt
 ```
-
-For Fail2Drive policy runs, set `CARLA_ROOT="$FAIL2DRIVE_ROOT"` and `CARLA_ENV_SUBPROCESS_PYTHON="$PWD/.venv-carla-0915/bin/python"` on the command. That keeps policy inference in Python 3.11 and the simulator client in Python 3.10. Use `./run_carla.sh --help` for single-route HARP and FLUTE options. For FLUTE, start the critic using the [Qwen critic instructions](FLUTE/README.md) and pass `--bon-qwen-select true --qwen-bon-url http://127.0.0.1:18765` to `run_carla.sh`.
 
 ## Acknowledgments
 

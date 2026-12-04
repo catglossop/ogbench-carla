@@ -3,25 +3,21 @@ from __future__ import annotations
 
 import argparse
 from multiprocessing.connection import Connection
-from pathlib import Path
 import traceback
 
 import torch
 
-from simlingo_model import _SimLingoModel, _import_simlingo, split_hl_output
+from vlas.simlingo_model import _SimLingoModel, split_hl_output
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--fd', type=int, required=True)
     parser.add_argument('--checkpoint', required=True)
-    parser.add_argument('--source-root', required=True)
     args = parser.parse_args()
     conn = Connection(args.fd)
     try:
-        root = Path(args.source_root)
-        _import_simlingo(root)
-        hl = _SimLingoModel(args.checkpoint, source_root=root, device=torch.device('cuda:0'), expect_type='hl')
+        hl = _SimLingoModel(args.checkpoint, device=torch.device('cuda:0'), expect_type='hl')
         hl.model.requires_grad_(False)
         if hl.dataset_cfg.get('use_history_image', False):
             raise ValueError('History images are not supported by this HL bridge.')

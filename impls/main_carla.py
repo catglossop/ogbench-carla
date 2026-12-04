@@ -1128,7 +1128,7 @@ class CarlaEnvSubprocess:
     def teleport_to_obstacle(self, offset_m: float = 1.0) -> bool:
         """Teleport the ego to sit ``offset_m`` in front of the nearest scenario obstacle prop.
 
-        Debug-only (main_carla_teleop.py wall_snapshot mode). Returns False if no
+        Returns False if no
         obstacle prop is currently in the world. Camera/state observations are stale
         until the caller issues a normal step() afterward.
         """
@@ -1150,7 +1150,7 @@ class CarlaEnvSubprocess:
         target_distance_m of the nearest scenario obstacle prop (braking to a stop
         right there), or a collision happens first, or max_ticks elapses.
 
-        Debug-only (main_carla_teleop.py wall_snapshot mode). Blocks server-side for
+        Blocks server-side for
         up to max_ticks CARLA ticks -- this call has no client-side timeout, so a
         large max_ticks can take a while. On success, returns a dict with a *fresh*
         observation read directly server-side (no extra tick -- some obstacle props
@@ -1181,8 +1181,7 @@ class CarlaEnvSubprocess:
 
     def step_raw_control(self, throttle: float, steer: float, brake: float = 0.0) -> dict:
         """One env tick with a raw VehicleControl, bypassing the policy/action-format
-        decoding. Debug-only (main_carla_teleop.py wall_snapshot video recording) --
-        for interleaving driving ticks with client-side policy queries, unlike
+        decoding. Use it to interleave driving ticks with client-side policy queries, unlike
         drive_straight_until_close()'s single blocking call. Returns
         ``{"obs": <decoded obs dict>, "running": bool,
         "nearest_obstacle_distance_m": float, "collision_count": int}``.
@@ -3480,8 +3479,7 @@ def run_online_carla(
         ``subtask_diversity.MAX_SAMPLE_ATTEMPTS_PER_CANDIDATE`` times and keeps
         whichever draw is most different (by subtask keyword category, see
         ``subtask_diversity.py``) from the candidates already accepted, stopping
-        early once one clears ``DIVERSITY_JACCARD_THRESHOLD``. Mirrors
-        main_carla_teleop.py's ``_sample_candidates``. Some states genuinely only
+        early once one clears ``DIVERSITY_JACCARD_THRESHOLD``. Some states only
         afford one sensible action (e.g. stopped at a red light) -- in that case
         this just falls back to the best of the attempted draws rather than
         forcing artificial diversity that isn't there.
@@ -7479,9 +7477,6 @@ def _mark_run_complete() -> None:
 
 def _resolve_carla_env_config(config) -> tuple[Optional[str], Optional[dict], Optional[dict]]:
     """Compute ``(carla_yaml_path, extra_carla_config, exec_cfg)`` for constructing the CARLA env.
-
-    Shared by ``main()`` and other entrypoints (e.g. ``main_carla_teleop.py``) so env
-    construction stays consistent with the agent config's SteerVLA / expert-debug settings.
     """
     carla_yaml = FLAGS.carla_config
     if carla_yaml is None:
@@ -7518,10 +7513,7 @@ class CarlaSession:
 def build_carla_session(config, env, exec_cfg: Optional[dict] = None) -> CarlaSession:
     """Construct the agent + SteerVLA actor + SigLIP encoder for an already-built CARLA env.
 
-    Mirrors ``main()``'s original inline setup (config mutation, agent creation,
-    residual/QGF wiring) so ``run_online_carla`` and other loops (e.g.
-    ``main_carla_teleop.py``) see identical agent/env state. ``config`` is mutated in
-    place (``critic_action_dim``, ``language_label_dim``), matching the prior behavior.
+    Updates the critic action and language label dimensions in ``config``.
     """
     steervla_cfg = config.get("steervla", None)
     _check_simlingo_steervla_support(config, residual_entry=False)

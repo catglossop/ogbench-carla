@@ -1,6 +1,6 @@
 """SimLingo SteerVLA: the hierarchical SimLingo policy as a drop-in for :class:`vlas.steervla.SteerVLAActor`.
 
-Two torch SimLingo ``DrivingModel`` checkpoints from the simlingo-steervla repo run in this process:
+The actor loads two InternVL2 driving checkpoints:
 
 * **HL planner** (``model_type: hl``) -- image + ego-state history + routing command -> text
   ``"<reasoning>\\n\\nDriving Behavior: <meta action>"``. The meta action is the subtask.
@@ -12,22 +12,19 @@ relabel, video overlays, checkpoint cadence -- is unchanged. Select it with ``st
 "simlingo_steervla"``; see ``configs/simlingo_steervla_cast_relabel_train_config.py``.
 
 Online HL training mirrors ``SteerVLAActor.update_hl``: the same pool sampling (``HLPoolSamplingMixin``)
-over the cast_relabel HL dataset plus offline replay pools (``vlas/extract_simlingo_hl_replay.py``),
+over the relabeled high-level dataset and optional offline replay pools,
 the same throttle / checkpoint contract, and SimLingo's own tokenization and language loss. The LL is
 frozen. Online samples supervise only the text after ``Driving Behavior:`` (the rollout reasoning is
 kept as context); replay samples supervise the full answer, as in SimLingo training.
 
-Needs the ``simlingo`` extra (peft, hydra-core, pytorch-lightning, timm) and the simlingo-steervla
-checkout on disk (``steervla.simlingo_source_root``).
+Install the ``simlingo`` extra to run the checkpoint-compatible InternVL2 runtime.
 """
 
 from __future__ import annotations
 
 import copy
-import importlib.util
 import json
 import shutil
-import sys
 import time
 from collections import deque
 from pathlib import Path
@@ -39,13 +36,8 @@ import torch
 from vlas.hl_pool_sampling import HLPoolSamplingMixin
 from vlas.steervla import SteerVLAActor
 
-DRIVING_BEHAVIOR_MARKER = "Driving Behavior:"
-# Registered at SimLingo training time; must be added before any tokenization so the
-# placeholder-token id range matches the checkpoint.
-SIMLINGO_SPECIAL_TOKENS = [
-    "<WAYPOINTS>", "<WAYPOINTS_DIFF>", "<ORG_WAYPOINTS_DIFF>", "<ORG_WAYPOINTS>",
-    "<WAYPOINT_LAST>", "<ROUTE>", "<ROUTE_DIFF>", "<TARGET_POINT>",
-]
+from vlas.simlingo_model import DRIVING_BEHAVIOR_MARKER, _SimLingoModel, split_hl_output
+
 # ``ogbench.carla.carla_utils`` ego-state vector indices.
 _EGO_IDX_SPEED = 15
 _EGO_IDX_YAW_DEG = 5
@@ -61,281 +53,6 @@ _TRAINING_HL_FALLBACK = "Continue driving safely."
 # --------------------------------------------------------------------------------------------- #
 # Checkpoint + model loading                                                                     #
 # --------------------------------------------------------------------------------------------- #
-
-
-def resolve_simlingo_weights(path: str | Path) -> Path:
-    """Weights file for a SimLingo run dir, ``epoch=XXX.ckpt`` dir, exported step dir, or file."""
-    p = Path(path).expanduser()
-    if p.is_file():
-        return p
-    if (p / "checkpoints").is_dir():
-        epochs = sorted(p.glob("checkpoints/epoch=*.ckpt"), key=lambda d: int(d.name.split("=")[1].split(".")[0]))
-        if epochs:
-            p = epochs[-1]
-    for candidate in (
-        p / "converted" / "pytorch_model.bin",
-        p / "pytorch_model.bin",
-        p / "pytorch_model.pt",
-        p / "checkpoint" / "mp_rank_00_model_states.pt",
-    ):
-        if candidate.is_file():
-            return candidate
-    raise FileNotFoundError(f"No SimLingo weights under {p} (converted/pytorch_model.bin or DeepSpeed model states).")
-
-
-def find_simlingo_hydra_config(weights: Path) -> Path:
-    for parent in weights.parents:
-        candidate = parent / ".hydra" / "config.yaml"
-        if candidate.is_file():
-            return candidate
-    raise FileNotFoundError(f"No .hydra/config.yaml above {weights}")
-
-
-def _load_state_dict(weights: Path) -> dict[str, torch.Tensor]:
-    # Own training checkpoints; DeepSpeed model-state pickles need weights_only=False on torch>=2.6.
-    state = torch.load(str(weights), map_location="cpu", weights_only=False)
-    if "module" in state and isinstance(state["module"], dict):
-        state = state["module"]
-    state = state.get("state_dict", state)
-    if state and all(k.startswith("module.") for k in state):
-        state = {k[len("module."):]: v for k, v in state.items()}
-    return state
-
-
-def _import_simlingo(source_root: Path) -> None:
-    root = str(source_root)
-    if root not in sys.path:
-        sys.path.insert(0, root)
-
-
-class _SimLingoModel:
-    """One loaded SimLingo checkpoint plus the prompt / image plumbing its training used."""
-
-    def __init__(self, checkpoint: str | Path, *, source_root: Path, device: torch.device, expect_type: str):
-        import hydra
-        from omegaconf import OmegaConf
-        from transformers import AutoConfig, AutoProcessor
-
-        from simlingo_training.utils.internvl2_utils import build_transform, dynamic_preprocess
-
-        self.weights = resolve_simlingo_weights(checkpoint)
-        self.config_path = find_simlingo_hydra_config(self.weights)
-        cfg = OmegaConf.load(str(self.config_path))
-        model_type = str(cfg.model.get("model_type", "ll"))
-        if model_type != expect_type:
-            raise ValueError(f"{self.weights} is a model_type={model_type!r} checkpoint, expected {expect_type!r}")
-        self.model_type = model_type
-        # The source DrivingModel constructs a waypoint adaptor even for an HL-only checkpoint.
-        # Give that unused adaptor a valid shape; ``generate`` bypasses it for the HL path below.
-        if model_type == "hl" and not cfg.model.predict_route_as_wps and not cfg.model.speed_wps_mode:
-            cfg.model.speed_wps_mode = "2d"
-            cfg.model.predict_route_as_wps = True
-        cfg.model.vision_model.use_global_img = cfg.data_module.use_global_img
-        self.cfg = cfg
-        self.dataset_cfg = cfg.data_module.base_dataset
-        self.variant = str(cfg.model.vision_model.variant)
-        self.device = device
-        self.cache_root = source_root / "pretrained"
-
-        processor = AutoProcessor.from_pretrained(self.variant, trust_remote_code=True)
-        self.tokenizer = processor.tokenizer if "tokenizer" in processor.__dict__ else processor
-        self.tokenizer.add_special_tokens({"additional_special_tokens": SIMLINGO_SPECIAL_TOKENS})
-        self.tokenizer.padding_side = "left"
-
-        # Same construction as simlingo's agent_steervla.py: instantiate under bf16 so new modules
-        # (adaptors, waypoint encoder) match the checkpoint dtype, then load the trained weights.
-        default_dtype = torch.get_default_dtype()
-        torch.set_default_dtype(torch.bfloat16)
-        try:
-            model = hydra.utils.instantiate(
-                cfg.model,
-                cfg_data_module=cfg.data_module,
-                processor=processor,
-                cache_dir=str(self.cache_root / self.variant.split("/")[1]),
-                _recursive_=False,
-            )
-        finally:
-            torch.set_default_dtype(default_dtype)
-        missing, unexpected = model.load_state_dict(_load_state_dict(self.weights), strict=False)
-        if missing or unexpected:
-            print(
-                f"[simlingo_steervla] {expect_type.upper()} load: {len(missing)} missing / {len(unexpected)} "
-                f"unexpected keys (first: {missing[:3]} {unexpected[:3]})",
-                flush=True,
-            )
-        # Captured before anything is frozen: exactly the parameter set SimLingo training updated
-        # (LoRA on the LLM, plus the vision tower unless ``vision_model.freeze``).
-        self.trainable_names = [n for n, p in model.named_parameters() if p.requires_grad]
-        self.model = model.to(device=device, dtype=torch.bfloat16).eval()
-        print(f"[simlingo_steervla] loaded {expect_type.upper()} {self.weights} on {device}", flush=True)
-
-        tmp = AutoConfig.from_pretrained(self.variant, trust_remote_code=True)
-        image_size = tmp.force_image_size or tmp.vision_config.image_size
-        self.image_size = int(image_size)
-        self.num_image_token = int((image_size // tmp.vision_config.patch_size) ** 2 * (tmp.downsample_ratio**2))
-        self._transform = build_transform(input_size=self.image_size)
-        self._dynamic_preprocess = dynamic_preprocess
-        self._conv_module = self._load_conv_module()
-
-    def _load_conv_module(self):
-        path = self.cache_root / self.variant.split("/")[1] / "conversation.py"
-        if not path.is_file():
-            from huggingface_hub import snapshot_download
-
-            snapshot_download(repo_id=self.variant, local_dir=str(path.parent))
-        spec = importlib.util.spec_from_file_location("get_conv_template", str(path))
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["get_conv_template"] = module
-        spec.loader.exec_module(module)
-        return module
-
-    def pixel_tiles(self, rgb_hwc: np.ndarray) -> torch.Tensor:
-        """``(num_patches, 3, S, S)`` tiles, after the dataset's ``cut_bottom_quarter`` crop."""
-        from PIL import Image
-
-        rgb = np.asarray(rgb_hwc, dtype=np.uint8)
-        if bool(self.dataset_cfg.get("cut_bottom_quarter", True)):
-            h = rgb.shape[0]
-            rgb = rgb[: int(h - (h * 4.8) // 16)]
-        tiles = self._dynamic_preprocess(
-            Image.fromarray(rgb),
-            image_size=self.image_size,
-            use_thumbnail=bool(self.cfg.model.vision_model.use_global_img),
-            max_num=2,
-        )
-        return torch.stack([self._transform(t) for t in tiles])
-
-    def question_label(self, prompts: list[str], num_patches: int):
-        """Inference prompt (user turn + open assistant turn), exactly as agent_steervla.format_input."""
-        from simlingo_training.utils.custom_types import LanguageLabel
-
-        queries = []
-        image_tokens = "<img>" + "<IMG_CONTEXT>" * self.num_image_token * num_patches + "</img>"
-        for prompt in prompts:
-            template = self._conv_module.get_conv_template("internlm2-chat")
-            template.append_message(template.roles[0], "<image>\n" + prompt)
-            template.append_message(template.roles[1], None)
-            system = template.system_template.replace("{system_message}", template.system_message) + template.sep
-            queries.append(template.get_prompt().replace(system, "").replace("<image>", image_tokens, 1))
-        enc = self.tokenizer(queries, padding=True, return_tensors="pt", add_special_tokens=False)
-        valid = enc["input_ids"] != self.tokenizer.pad_token_id
-        return LanguageLabel(
-            phrase_ids=enc["input_ids"].to(self.device),
-            phrase_valid=valid.to(self.device),
-            phrase_mask=valid.to(self.device),
-            placeholder_values=[{} for _ in prompts],
-            language_string=queries,
-            loss_masking=None,
-        )
-
-    def driving_input(self, pixel_tiles: torch.Tensor, prompt_label, question_label=None):
-        from simlingo_training.utils.custom_types import DrivingInput
-
-        b = int(pixel_tiles.shape[0])
-        return DrivingInput(
-            camera_images=pixel_tiles.to(self.device, dtype=torch.bfloat16),  # (B, T=1, patches, 3, S, S)
-            image_sizes=None,
-            camera_intrinsics=torch.eye(3, device=self.device).expand(b, 3, 3),
-            camera_extrinsics=torch.eye(4, device=self.device).expand(b, 4, 4),
-            vehicle_speed=torch.zeros(b, 1, device=self.device),
-            target_point=torch.zeros(b, 2, device=self.device),
-            prompt=prompt_label,
-            prompt_inference=question_label if question_label is not None else prompt_label,
-        )
-
-    @torch.no_grad()
-    def generate(self, rgb_hwc: np.ndarray, prompt: str):
-        tiles = self.pixel_tiles(rgb_hwc)
-        label = self.question_label([prompt], int(tiles.shape[0]))
-        driving_input = self.driving_input(tiles[None, None], label)
-        if self.model_type != "hl":
-            return self.model(driving_input)
-
-        adaptor_dict = self.model.adaptors(driving_input, inference=True)
-        adaptor_dict = self.model.vision_model.image_encoder.replace_placeholder_tokens(
-            adaptor_dict=adaptor_dict,
-            pixel_values=driving_input.camera_images,
-            placeholder_values=driving_input.prompt_inference.placeholder_values,
-            wp_encoder=self.model.wp_encoder,
-        )
-        if self.variant == "OpenGVLab/InternVL2-4B":
-            eos = self.tokenizer.added_tokens_encoder["<|end|>"]
-        elif self.variant == "OpenGVLab/InternVL2-2B":
-            eos = self.tokenizer.added_tokens_encoder["<|im_end|>"]
-        else:
-            eos = self.tokenizer.eos_token_id
-        tokens, _ = self.model.language_model.greedy_sample(
-            adaptor_dict["language_inputs"],
-            eos_token_id=eos,
-            max_new_tokens=100,
-            input_embed_matrix=self.model.adaptors.language.embed_tokens.weight,
-            logit_matrix=self.model.adaptors.language.lm_head.weight,
-            attention_mask=adaptor_dict["language_inputs_mask"],
-        )
-        return None, None, self.tokenizer.batch_decode(tokens, skip_special_tokens=True)
-
-    @torch.no_grad()
-    def generate_batch(self, rgb_hwc: np.ndarray, prompts: list[str]):
-        """Batch one scene's candidate queries without the upstream HL row loop."""
-        tiles = self.pixel_tiles(rgb_hwc)
-        label = self.question_label(prompts, int(tiles.shape[0]))
-        inputs = self.driving_input(tiles[None, None].expand(len(prompts), -1, -1, -1, -1, -1), label)
-        model = self.model
-        if model.model_type != "hl":
-            # Match single-query positional indexing. Padding different-length LL
-            # prompts shifts the upstream model's positions and changes waypoints.
-            lengths = label.phrase_valid.sum(dim=1).cpu().tolist()
-            groups = {}
-            for i, length in enumerate(lengths):
-                groups.setdefault(length, []).append(i)
-            outputs = [None] * len(prompts)
-            for indices in groups.values():
-                group_label = self.question_label([prompts[i] for i in indices], int(tiles.shape[0]))
-                group_input = self.driving_input(
-                    tiles[None, None].expand(len(indices), -1, -1, -1, -1, -1), group_label)
-                speed, route, _ = model(group_input)
-                if speed is None or route is None:
-                    raise RuntimeError('Batched LL returned no waypoints.')
-                for j, i in enumerate(indices):
-                    outputs[i] = (speed[j], route[j])
-            return (torch.stack([x[0] for x in outputs]), torch.stack([x[1] for x in outputs]), []), None
-        # HL checkpoints can still instantiate the waypoint adaptor (it is required
-        # by the shared DrivingModel config); like generate(), this path uses only
-        # the language inputs and bypasses waypoint decoding.
-        if not model.predict_language:
-            raise RuntimeError("Batched HL requires the language-only planner.")
-        adaptor = model.adaptors(inputs, inference=True)
-        adaptor = model.vision_model.image_encoder.replace_placeholder_tokens(
-            adaptor_dict=adaptor, pixel_values=inputs.camera_images,
-            placeholder_values=inputs.prompt_inference.placeholder_values,
-            wp_encoder=model.wp_encoder,
-        )
-        variant = model.language_model.variant
-        eos = (model.tokenizer.added_tokens_encoder['<|end|>'] if variant == 'OpenGVLab/InternVL2-4B'
-               else model.tokenizer.added_tokens_encoder['<|im_end|>'] if variant == 'OpenGVLab/InternVL2-2B'
-               else model.tokenizer.eos_token_id)
-        tokens, _ = model.language_model.greedy_sample(
-            adaptor['language_inputs'], eos_token_id=eos, max_new_tokens=512,
-            input_embed_matrix=model.adaptors.language.embed_tokens.weight,
-            logit_matrix=model.adaptors.language.lm_head.weight,
-            attention_mask=adaptor['language_inputs_mask'],
-        )
-        overflow = ~(tokens == eos).any(dim=1)
-        return (None, None, model.tokenizer.batch_decode(tokens, skip_special_tokens=True)), overflow.cpu().numpy()
-
-
-# --------------------------------------------------------------------------------------------- #
-# Actor                                                                                          #
-# --------------------------------------------------------------------------------------------- #
-
-
-def split_hl_output(text: str) -> tuple[str, str]:
-    """``(reasoning, subtask)`` from ``"<reasoning>\\n\\nDriving Behavior: <subtask>"``."""
-    text = str(text or "").strip()
-    idx = text.find(DRIVING_BEHAVIOR_MARKER)
-    if idx < 0:
-        return "", " ".join(text.split())
-    return text[:idx].strip(), " ".join(text[idx + len(DRIVING_BEHAVIOR_MARKER):].split())
 
 
 class SimLingoSteerVLAActor(HLPoolSamplingMixin):
@@ -360,7 +77,6 @@ class SimLingoSteerVLAActor(HLPoolSamplingMixin):
         *,
         hl_checkpoint: str,
         ll_checkpoint: str,
-        simlingo_source_root: str,
         raw_obs_holder: MutableMapping[str, Any] | None,
         image_key: str = "image_viz",
         routing_command: str = "follow the road.",
@@ -467,10 +183,8 @@ class SimLingoSteerVLAActor(HLPoolSamplingMixin):
         self.hl_device = (
             torch.device(f"cuda:{int(hl_training_gpu_rank)}") if int(hl_training_gpu_rank) >= 0 else self.device
         )
-        source_root = Path(simlingo_source_root).expanduser().resolve()
-        _import_simlingo(source_root)
-        self.hl = _SimLingoModel(hl_checkpoint, source_root=source_root, device=self.hl_device, expect_type="hl")
-        self.ll = _SimLingoModel(ll_checkpoint, source_root=source_root, device=self.device, expect_type="ll")
+        self.hl = _SimLingoModel(hl_checkpoint, device=self.hl_device, expect_type="hl")
+        self.ll = _SimLingoModel(ll_checkpoint, device=self.device, expect_type="ll")
         self.ll.model.requires_grad_(False)
         # DrivingModel.forward calls greedy_sample without a temperature; inject cot_temperature for the HL.
         hl_lm = self.hl.model.language_model
@@ -871,8 +585,8 @@ class SimLingoSteerVLAActor(HLPoolSamplingMixin):
 
     def _build_hl_example(self, records: list[dict[str, Any]]):
         """SimLingo DrivingExample with the training chat template and per-record loss scope."""
-        from simlingo_training.utils.custom_types import DrivingExample, DrivingLabel, LanguageLabel
-        from simlingo_training.utils.internvl2_utils import get_custom_chat_template
+        from vlas.internvl2_runtime.types import DrivingExample, DrivingLabel, LanguageLabel
+        from vlas.internvl2_runtime.preprocessing import get_custom_chat_template
 
         m = self.hl
         tiles = [m.pixel_tiles(r["image"]) for r in records]
@@ -888,7 +602,7 @@ class SimLingoSteerVLAActor(HLPoolSamplingMixin):
             for r in records
         ]
         conv, question = get_custom_chat_template(
-            conversations, m.tokenizer, m.variant, m.num_image_token * num_patches, cache_root_dir=str(m.cache_root)
+            conversations, m.tokenizer, m.variant, m.num_image_token * num_patches
         )
         loss_mask = conv["loss_masking"].clone()
         if any(r["loss_scope"] == "subtask" for r in records):
@@ -1192,7 +906,7 @@ def create_simlingo_steervla_sample_fn(
     srank = steervla_cfg.get("training_gpu_rank", None)
     if srank is None:
         srank = training_gpu_rank
-    for key in ("hl_checkpoint", "ll_checkpoint", "simlingo_source_root"):
+    for key in ("hl_checkpoint", "ll_checkpoint"):
         if not steervla_cfg.get(key):
             raise ValueError(f"steervla.vla='simlingo_steervla' requires steervla.{key}")
     generic_ckpt = str(steervla_cfg.get("checkpoint") or "")
@@ -1205,7 +919,6 @@ def create_simlingo_steervla_sample_fn(
     actor = SimLingoSteerVLAActor(
         hl_checkpoint=str(steervla_cfg["hl_checkpoint"]),
         ll_checkpoint=str(steervla_cfg["ll_checkpoint"]),
-        simlingo_source_root=str(steervla_cfg["simlingo_source_root"]),
         raw_obs_holder=raw_obs_holder,
         image_key=str(steervla_cfg.get("image_key", "image_viz")),
         routing_command=str(steervla_cfg.get("routing_command", "follow the road.")),

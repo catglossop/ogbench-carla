@@ -17,7 +17,7 @@ from vlas.steervla import SteerVLAActor
 
 
 class MixedSteerVLAActor(SteerVLAActor):
-    def __init__(self, *, hl_checkpoint, simlingo_source_root, hl_python, **kwargs):
+    def __init__(self, *, hl_checkpoint, hl_python, **kwargs):
         if kwargs.get('load_trainable_params') or kwargs.get('fixed_subtask_text'):
             raise ValueError('Mixed SteerVLA is an inference-only, live-HL actor.')
         self._hl_history = deque(maxlen=402)
@@ -25,12 +25,15 @@ class MixedSteerVLAActor(SteerVLAActor):
         parent, child = socket.socketpair()
         self._hl_conn = Connection(parent.detach())
         env = os.environ.copy()
-        env['CUDA_VISIBLE_DEVICES'] = str(kwargs['training_gpu_rank'])
-        env.pop('PYTHONPATH', None)
+        gpu_rank = max(0, int(kwargs['training_gpu_rank']))
+        visible_devices = env.get('CUDA_VISIBLE_DEVICES')
+        env['CUDA_VISIBLE_DEVICES'] = (
+            visible_devices.split(',')[gpu_rank] if visible_devices else str(gpu_rank)
+        )
+        env['PYTHONPATH'] = str(Path(__file__).resolve().parents[1])
         self._hl_proc = subprocess.Popen([
-            hl_python, '-u', str(Path(__file__).with_name('internvl2_hl_worker.py')),
+            hl_python, '-u', '-m', 'vlas.internvl2_hl_worker',
             '--fd', str(child.fileno()), '--checkpoint', hl_checkpoint,
-            '--source-root', simlingo_source_root,
         ], pass_fds=(child.fileno(),), env=env)
         child.close()
         atexit.register(self.close)

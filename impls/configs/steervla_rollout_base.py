@@ -1,26 +1,4 @@
-"""Shared base for the rollout-only (no-gradient) SteerVLA evaluation configs.
-
-Jobs 2-4 exist to measure **raw checkpoint performance** on a route: roll the frozen
-SteerVLA policy out and log what happens, with nothing training and nothing observing.
-Relative to ``steervla_cast_relabel_config.py`` that means turning three things off:
-
-1. **All gradient updates.** ``enable_updates=False`` is the master switch; the per-kind
-   switches are set too so the intent survives a CLI override of any single one.
-2. **The CAST relabel observer.** No Gemini window reviews, no credit assignment, no
-   annotated debug videos, no HL dataset on disk. This is what makes the run cheap and
-   keeps it from perturbing rollout timing.
-3. **The trainable OpenPI restore.** ``load_trainable_params=False`` restores bare params
-   instead of a full ``TrainState``; the optimizer + opt_state are the bulk of the VRAM and
-   nothing would consume them here.
-
-Each job then pins itself to one GPU (CARLA renderer, JAX inference and SigLIP all share
-it) and picks its own checkpoint / OpenPI actor config.
-
-``include_ego_history`` is **not** defaulted here — it is a property of the checkpoint and
-each job must state it. It sets the actor's prompt-state width (8 with history, 2 without;
-``vlas/steervla.py :: steervla_prompt_state_dim``), so a mismatch silently feeds the model
-the wrong state layout rather than raising.
-"""
+"""Shared settings for frozen hierarchical policy evaluation."""
 
 from configs.steervla_cast_relabel_config import get_config as get_cast_relabel_config
 

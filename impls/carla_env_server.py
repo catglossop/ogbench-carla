@@ -175,7 +175,7 @@ def main(_argv):
     _wire_out.write(json.dumps(startup) + "\n")
     _wire_out.flush()
 
-    # Single-slot checkpoint for main_carla_teleop.py's literal-rollback best-of-N mode:
+    # Single-slot checkpoint for simulator rollbacks:
     # env.checkpoint()/env.restore() live entirely in this process (carla.Transform /
     # carla.Vector3D objects aren't JSON-serializable), so the wire protocol just carries
     # an opaque "did it work" ack -- see CarlaEnvSubprocess.checkpoint()/restore().

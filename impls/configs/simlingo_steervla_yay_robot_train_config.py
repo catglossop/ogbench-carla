@@ -22,12 +22,13 @@ Two things differ from the OpenPI config and both are about call rate:
 * ``image_key`` is the native 1024x512 ``image_viz``; ``main_carla`` stores that frame in the HL
   samples for both coaches.
 
-Needs ``uv sync --extra all-gpu --extra simlingo``, the simlingo-steervla checkout, and
-``GEMINI_API_KEY``. For replay, build a pool with ``impls/vlas/extract_simlingo_hl_replay.py``.
+Install the ``steervla`` and ``simlingo`` extras and set ``GEMINI_API_KEY``.
 
     ./run_carla.sh --agent-config impls/configs/simlingo_steervla_yay_robot_train_config.py \\
       --train-gpu 0 --hl-gpu 1 --render-adapter 4 ...
 """
+
+import os
 
 from configs.simlingo_steervla_cast_relabel_train_config import apply_simlingo_steervla
 from configs.steervla_yay_robot_train_config import get_config as get_yay_robot_train_config
@@ -58,7 +59,7 @@ def get_config():
     s.hl_freeze_regexes = None  # OpenPI-only; SimLingo trains its own trainable set.
 
     # Replay pools are SimLingo-format HL frames, not OpenPI ones.
-    s.hl_replay_root = "/raid/users/cglossop/simlingo_hl_pools"
+    s.hl_replay_root = os.environ.get("STEERVLA_HL_REPLAY_ROOT", "")
     s.hl_replay_pools = [dict(name="simlingo_hl_simplified", weight=0.5)]
     s.hl_online_weight = 0.5
     s.hl_online_bad_fraction = 0.90

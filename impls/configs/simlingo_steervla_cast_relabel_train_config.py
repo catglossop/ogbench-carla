@@ -9,16 +9,14 @@ set SimLingo training did (LoRA + vision tower).
     ./run_carla.sh --agent-config impls/configs/simlingo_steervla_cast_relabel_train_config.py \\
       --train-gpu 0 --hl-gpu 1 --render-adapter 4 ...
 
-Needs ``uv sync --extra steervla --extra simlingo`` and, for replay, a pool from
-``impls/vlas/extract_simlingo_hl_replay.py``.
+Install the ``steervla`` and ``simlingo`` extras. Set ``STEERVLA_HL_REPLAY_ROOT`` for optional replay pools.
 """
 
 import os
 
 from configs.steervla_cast_relabel_train_config import get_config as get_cast_relabel_train_config
 
-# HL update cadence of the b2d/f2d sweeps (steervla_cast_relabel_hl200x10_adaptive_config.py):
-# 10 gradient steps every 200 env steps.
+# Apply 10 high-level gradient steps every 200 environment steps.
 HL_UPDATE_EVERY_ENV_STEPS = 200
 HL_UPDATE_NUM_STEPS = 10
 # Low-level (waypoint) query cadence in env steps; chunks are held and re-anchored in between.
@@ -28,7 +26,6 @@ ACTIONS_PER_MODEL_QUERY = 3
 def apply_simlingo_steervla(s):
     """Point a ``config.steervla`` block at the SimLingo HL -> LL policy (shared with the residual config)."""
     s.vla = "simlingo_steervla"
-    s.simlingo_source_root = os.environ.get("SIMLINGO_SOURCE_ROOT", "")
     s.hl_checkpoint = os.environ.get("STEERVLA_HL_CHECKPOINT", "")
     s.ll_checkpoint = os.environ.get("STEERVLA_LL_CHECKPOINT", "")
     # main_carla's generic "is a VLA configured" gate; OpenPI-only keys are unused by this actor.
@@ -49,7 +46,7 @@ def get_config():
 
     # HL (torch) update. hl_training_gpu_rank (inherited) places the HL model on its own GPU.
     # ``hl_update_every`` counts update_with_vla calls, not env steps -- converted exactly as in
-    # steervla_cast_relabel_hl200x10_adaptive_config.py so it tracks update_interval / updates_per_step.
+    # Convert environment steps using update_interval / updates_per_step.
     update_interval = max(1, int(config.get("update_interval", 1)))
     updates_per_step = max(1, int(config.get("updates_per_step", 1)))
     s.hl_update_every = max(1, round(HL_UPDATE_EVERY_ENV_STEPS * updates_per_step / update_interval))
@@ -57,15 +54,14 @@ def get_config():
     s.hl_lr = 1e-5
     s.hl_weight_decay = 0.1
     s.hl_grad_clip = 1.0
-    # HL batch recipe of the kl005 sweep (steervla_cast_relabel_hl16_mix5050_config.py): 64 rows, half
+    # 64 rows, half
     # online / half replay, 90% corrective within the online half (2/3 of that precursor). Peak memory
     # is set by hl_micro_batch_size, not the batch size.
     s.hl_update_batch_size = 64
     s.hl_micro_batch_size = 8
     s.hl_freeze_regexes = None  # OpenPI-only; SimLingo trains its own trainable set.
 
-    # Replay: SimLingo HL training frames (build once with extract_simlingo_hl_replay.py). Missing pools
-    # only warn and fall back to online-only.
+    # Optional offline high-level replay frames.
     s.hl_replay_root = os.environ.get("STEERVLA_HL_REPLAY_ROOT", "")
     # The kl005 run split its 0.5 replay share 0.4 SimLingo / 0.1 simplified-reasoning across OpenPI pools;
     # the SimLingo HL pool (simplified reasoning, SimLingo targets) takes the whole share here.
