@@ -27,14 +27,9 @@ Pool layout (one dir per dataset under ``--out-root``)::
     <out-root>/<dataset>/sample_000000.npz   # image (224x224x3), state (proprio), current_speed, actions
     <out-root>/<dataset>/hl_samples.json     # pool-level supervision flags + per-sample text targets
 
-Example (run in a TF-equipped env)::
-
-    uv run --extra <rlds-extra> python impls/vlas/extract_hl_replay.py \
-        --data-dir /scratch/current/cglossop/steervla_datasets \
-        --out-root /scratch/current/cglossop/steervla_hl_pools \
-        --actor-config pi05_steervla_cot_simplified_reasoning \
-        --dataset simlingo_dataset_all_img512_1116 --regular --n 2000 \
-        --dataset simplified_reasoning_dataset --hl --supervise-fast=false --n 2000
+Run this script with the Python interpreter from the original SteerVLA
+pretraining environment, including its OpenPI RLDS loader and datasets.
+The CARLA policy environment can consume the resulting replay pools.
 """
 
 from __future__ import annotations
@@ -263,6 +258,10 @@ def main() -> None:
     if len(kinds) != len(args.dataset):
         raise SystemExit("Provide one --kind per --dataset (or none for all-regular).")
 
+    from importlib.util import find_spec
+
+    if find_spec("openpi.training.steervla_rlds_dataset") is None:
+        ap.error("Run with the SteerVLA pretraining environment that provides the OpenPI RLDS loader.")
     params = _resolve_restructure_params(args.actor_config)
     if args.proprio_norm is not None:
         params["proprio_norm"] = _str2bool(args.proprio_norm)

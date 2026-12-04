@@ -8,7 +8,7 @@ module used at inference.
 implement ``vla_sample_fn`` for :class:`jax_agents.dsrl.DSRLAgent.sample_actions_with_vla`.
 
 Uses ``openpi.models.pi0_cot.Pi0CoT.sample_cot`` then ``sample_actions`` (see
-``openpi/visualizing/steervla_visualization.py``). Prompt layout follows
+``openpi/shared/steervla_actions.py``). Prompt layout follows
 :class:`openpi.models.tokenizer.CoTPaligemmaTokenizer` (``Prompt:...;State:...``
 through ``<start_of_reasoning>``). When ``Pi0CoTConfig.use_fast_tokens`` is enabled,
 ``sample_cot`` autoregressively generates FAST action tokens; ``sample_actions`` attends
@@ -666,7 +666,7 @@ def steervla_physical_denormalize_actions(
     output_action_format: str | None,
 ) -> np.ndarray:
     """Apply fixed RLDS scaling (``* 7``, ``* 180``, etc.) after OpenPI ``Unnormalize``."""
-    from openpi.visualizing.steervla_visualization import denormalize_actions
+    from openpi.shared.steervla_actions import denormalize_actions
 
     arr = np.asarray(actions, dtype=np.float32)
     ad = min(int(action_dim), int(arr.shape[-1]))

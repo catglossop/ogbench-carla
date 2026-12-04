@@ -454,8 +454,7 @@ def build_frame(
 def resolve_openpi_params(actor_config: str) -> dict[str, Any]:
     """Pull the field names / formats this dataset must match out of an OpenPI ``TrainConfig``.
 
-    Same trick as ``extract_hl_replay.py``: the source of truth for how the checkpoint was trained
-    lives in steervla-pi, not here, so read it rather than restate it.
+    Use the configured checkpoint’s label fields and action layout.
     """
     from openpi.training import config as openpi_train_config
 

@@ -169,7 +169,7 @@ def _steervla_server_kwargs(
     if fmt is not None and hasattr(fmt, "name"):
         output_action_format = str(fmt.name)
     else:
-        output_action_format = _env_str("STEERVLA_OUTPUT_ACTION_FORMAT", "DELTA_XY_T_DELTA_XY_SPACE")
+        output_action_format = _env_str("STEERVLA_OUTPUT_ACTION_FORMAT", fmt or "DELTA_XY_T_DELTA_XY_SPACE")
     return {
         "actor_config": ac,
         "checkpoint_path": ck,
@@ -243,7 +243,7 @@ def _carla_gym_to_policy_obs(raw: dict[str, Any], *, default_routing: str) -> di
 
 
 def _build_steervla_openpi_policy(cfg: dict[str, Any]) -> openpi_policy.Policy:
-    """Same transform stack as :func:`openpi.policies.policy_config.create_trained_policy`, single-GPU restore."""
+    """Restore the checkpoint on one GPU and construct its inference transforms."""
     train_cfg = openpi_train_config.get_config(cfg["actor_config"])
     ckpt_root = Path(download.maybe_download(str(cfg["checkpoint_path"]))).resolve()
     params_dir = ckpt_root / "params"
@@ -477,7 +477,7 @@ def main() -> None:
     except ImportError as e:
         raise SystemExit(
             "uvicorn is required to run the server. Install optional deps, e.g. "
-            "`pip install 'ogbench[carla]'` (includes fastapi/uvicorn) or "
+            "`uv sync --extra steervla` (includes fastapi/uvicorn) or "
             "`pip install uvicorn fastapi`."
         ) from e
 

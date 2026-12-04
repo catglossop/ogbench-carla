@@ -71,7 +71,9 @@ Install the optional policy dependencies.
 GIT_LFS_SKIP_SMUDGE=1 uv sync --locked --extra steervla --extra simlingo
 ```
 
-Set `STEERVLA_HL_CHECKPOINT` and `STEERVLA_LL_CHECKPOINT` to the high-level and low-level checkpoint paths. Each path can point to a run directory or a weights file with its Hydra config. The hybrid policy uses an OpenPI low-level checkpoint instead. Set `OPENPI_CHECKPOINT` and select `impls/configs/steervla_mixed_eval_config.py` for that policy.
+Set `STEERVLA_HL_CHECKPOINT` and `STEERVLA_LL_CHECKPOINT` to the high-level and low-level checkpoint paths. Each path can point to a run directory or a weights file with its Hydra config. The hybrid policy uses an OpenPI low-level checkpoint instead. Set `OPENPI_CHECKPOINT` to the Orbax checkpoint step directory containing `params/` and select `impls/configs/steervla_mixed_eval_config.py` for that policy. Set `OPENPI_ACTOR_CONFIG` to the checkpoint's Pi0-CoT configuration if it differs from the default `pi05_steervla_cot_simplified_reasoning_no_ego_history`.
+
+The SteerVLA JAX runtime is bundled with the repository. Its first run downloads the PaliGemma tokenizer and, for checkpoints that use FAST action tokens, the FAST tokenizer. Set `OPENPI_DATA_HOME` and `HF_HOME` to put their caches on a separate disk.
 
 For Fail2Drive, export `CARLA_ROOT="$FAIL2DRIVE_ROOT"` and `CARLA_ENV_SUBPROCESS_PYTHON="$PWD/.venv-carla-0915/bin/python"`. For Bench2Drive, use the CARLA 0.9.16 directory and leave `CARLA_ENV_SUBPROCESS_PYTHON` unset. Choose available GPU indices with `--train-gpu` and `--render-adapter`.
 

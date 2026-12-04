@@ -31,7 +31,7 @@ dynamic = ["description"]
 
 [project.optional-dependencies]
 steervla = [
-    "openpi @ git+https://github.com/catglossop/steervla-pi.git@aa0e8e9babc2370a76d64704e336aca8d11faaac",
+    "ogbench-steervla-runtime",
     "jax[cuda12]>=0.5.3",
     "flax>=0.8.4",
     "distrax>=0.1.5",
@@ -60,3 +60,6 @@ line-length = 120
 
 [tool.ruff.format]
 quote-style = "single"
+
+[tool.uv.sources]
+ogbench-steervla-runtime = { path = "vendor/openpi" }

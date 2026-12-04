@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ogbench-steervla-runtime"
+version = "0.1.0"
+description = "JAX SteerVLA runtime for OGBench CARLA"
+license = { file = "LICENSE" }
+license-files = { paths = ["LICENSE", "LICENSE_GEMMA.txt"] }
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "augmax",
+    "beartype==0.19.0",
+    "einops",
+    "etils[epath]",
+    "filelock",
+    "flax==0.10.2",
+    "fsspec[gcs]",
+    "jax[cuda12]==0.5.3",
+    "jaxtyping==0.2.36",
+    "numpy<2",
+    "numpydantic",
+    "optax",
+    "orbax-checkpoint==0.11.13",
+    "pillow",
+    "pydantic",
+    "sentencepiece",
+    "torch==2.7.1",
+    "tqdm-loggable",
+    "transformers==4.53.2",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/openpi"]
