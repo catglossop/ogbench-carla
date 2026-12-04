@@ -12,7 +12,7 @@ cd ogbench-carla
 GIT_LFS_SKIP_SMUDGE=1 uv sync --locked --python 3.11
 ```
 
-The lockfile installs the project’s Bench2Drive and Fail2Drive forks at pinned revisions. The FLUTE critic is included in `qwen-critic/` from the `iclr` snapshot at `f6b59b7`. It has its own Python environment and lockfile.
+The lockfile installs the project’s Bench2Drive and Fail2Drive forks at pinned revisions. The FLUTE critic is included in `FLUTE/` from the `iclr` snapshot at `f6b59b7`. It has its own Python environment and lockfile.
 
 ## Bench2Drive on CARLA 0.9.16
 
@@ -81,7 +81,7 @@ Use `run_leaderboard.py` for frozen-policy evaluation. `--slots` pairs a local J
 .venv/bin/python run_leaderboard.py --dry-run --routes @data/harp_flute_bench2drive.txt
 ```
 
-For Fail2Drive policy runs, set `CARLA_ROOT="$FAIL2DRIVE_ROOT"` and `CARLA_ENV_SUBPROCESS_PYTHON="$PWD/.venv-carla-0915/bin/python"` on the command. That keeps policy inference in Python 3.11 and the simulator client in Python 3.10. Use `./run_carla.sh --help` for single-route HARP and FLUTE options. For FLUTE, start the critic using the [Qwen critic instructions](qwen-critic/README.md) and pass `--bon-qwen-select true --qwen-bon-url http://127.0.0.1:18765` to `run_carla.sh`.
+For Fail2Drive policy runs, set `CARLA_ROOT="$FAIL2DRIVE_ROOT"` and `CARLA_ENV_SUBPROCESS_PYTHON="$PWD/.venv-carla-0915/bin/python"` on the command. That keeps policy inference in Python 3.11 and the simulator client in Python 3.10. Use `./run_carla.sh --help` for single-route HARP and FLUTE options. For FLUTE, start the critic using the [Qwen critic instructions](FLUTE/README.md) and pass `--bon-qwen-select true --qwen-bon-url http://127.0.0.1:18765` to `run_carla.sh`.
 
 ## Acknowledgments
 
