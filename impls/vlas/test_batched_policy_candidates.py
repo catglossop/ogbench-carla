@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import jax
 import numpy as np
-import ast
-from pathlib import Path
 from types import SimpleNamespace
 
+from flute_agent import FluteAgent
 from vlas.batched_candidates import (
     BatchedCandidateValidationError,
     sample_batched_policy_candidates,
@@ -127,11 +126,6 @@ def test_refined_labels_remove_actor_markers_without_changing_actions():
 
 
 def test_sequential_qwen_path_uses_matching_commentary():
-    # Execute the actual nested sampler without importing main_carla's simulator
-    # setup. Its actor/agent stand-ins make candidate-to-label pairing observable.
-    source = Path(__file__).resolve().parents[1] / "main_carla.py"
-    sampler = next(n for n in ast.walk(ast.parse(source.read_text()))
-                   if isinstance(n, ast.FunctionDef) and n.name == "_sample_diverse_candidates")
     state = {"sample": 0}
 
     def sample_action(obs, noise):
@@ -142,14 +136,14 @@ def test_sequential_qwen_path_uses_matching_commentary():
     actor = SimpleNamespace(decode_last_batch_reasoning=lambda: [
         f"<loc1020>Follow the route. Candidate {state['sample']}.;<loc1019>"
     ])
-    agent = SimpleNamespace(vla_sample_fn=sample_action, _flat_noise_dim=lambda: 320,
-                            _clip_actions_to_env=lambda x: x)
-    scope = dict(jax=jax, np=np, FLAGS=SimpleNamespace(
-        bon_max_sample_attempts=1, bon_batch_policy_candidates=False,
-        bon_qwen_label_source="commentary"), _qwen_selector=object(),
-        steervla_actor=actor, agent=agent, obs=np.zeros(1), _vla_noise_scale=1.25)
-    exec(compile(ast.Module(body=[sampler], type_ignores=[]), str(source), "exec"), scope)
-    actions, labels = scope["_sample_diverse_candidates"](jax.random.PRNGKey(7), 2)
+    agent = FluteAgent(
+        {"vla_noise_scale": 1.25}, actor, sample_action,
+        url="http://localhost:18765", num_candidates=2, cadence=1,
+        label_source="commentary", max_attempts=1, batch_candidates=False, include_brake=False,
+    )
+    actions, labels = agent._sample_candidates(
+        jax.random.PRNGKey(7), np.zeros(1), {}, episode_count=0, episode_steps=0,
+    )
     assert labels == ["Follow the route. Candidate 1.", "Follow the route. Candidate 2."]
     np.testing.assert_array_equal(actions, np.repeat([[1.], [2.]], 40, axis=1))
 

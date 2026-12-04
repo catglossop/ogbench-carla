@@ -77,6 +77,7 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
+from flute_agent import FluteAgent
 from jax_agents import agents
 # routing-commands' DSRL residual sub-agent (attached to DSRLAgent). surya/rl-token's
 # standalone agents["sac_residual"] lives in jax_agents.sac_residual and is imported
@@ -2129,7 +2130,7 @@ def run_online_carla(
     siglip_include_prompt_subtask: bool = False,
 ) -> None:
 
-    obs_mode = str(agent_config.get("observation_mode", "state"))
+    obs_mode = "state" if isinstance(agent, FluteAgent) else str(agent_config.get("observation_mode", "state"))
     _extract_obs_kwargs = dict(
         image_encoder=image_encoder,
         siglip_encoder=siglip_encoder,
@@ -2394,22 +2395,15 @@ def run_online_carla(
             flush=True,
         )
 
-    _qwen_selector = None
-    if FLAGS.bon_qwen_select:
+    flute = agent if isinstance(agent, FluteAgent) else None
+    if FLAGS.bon_qwen_select and flute is None:
         if FLAGS.bon_critic_ckpt or FLAGS.bon_gemini_select:
-            raise ValueError("--bon_qwen_select is incompatible with frozen-critic or Gemini selection.")
-        from qwen_bon_selector import QwenActionSelector
-
-        _qwen_selector = QwenActionSelector(FLAGS.qwen_bon_url)
-        if FLAGS.bon_batch_policy_candidates and int(FLAGS.bon_max_sample_attempts) != 1:
-            print(
-                "[main_carla] adaptive diversity resampling remains sequential; "
-                "set --bon_max_sample_attempts=1 to batch candidates.", flush=True,
-            )
+            raise ValueError("FLUTE requires the Qwen critic as its only selector.")
+        flute = _make_flute_agent(agent_config, steervla_actor, getattr(agent, "vla_sample_fn", None))
+    if flute is not None:
         print(
-            f"[main_carla] Qwen rejection-sampling BoN enabled: url={FLAGS.qwen_bon_url} "
-            f"N={_bon_n} cadence={FLAGS.bon_qwen_cadence} online_critic={_bon_online} "
-            f"batched_policy_candidates={FLAGS.bon_batch_policy_candidates and int(FLAGS.bon_max_sample_attempts) == 1}",
+            f"[main_carla] FLUTE best-of-N: {flute.num_candidates} candidates, "
+            f"cadence={flute.cadence}, Qwen={FLAGS.qwen_bon_url}",
             flush=True,
         )
 
@@ -2794,9 +2788,6 @@ def run_online_carla(
     _gemini_rollout_chunk: list = [None]  # flat np.ndarray (ah*ad,) selected by the last Gemini call
     _gemini_rollout_step: list = [0]  # steps of _gemini_rollout_chunk already executed
     _gemini_rollout_pose: list = [None]
-    _qwen_rollout_chunk: list = [None]
-    _qwen_rollout_step: list = [0]
-    _qwen_rollout_pose: list = [None]
     _qwen_online_window: list[dict | None] = [None]
     _qwen_route_id = str(FLAGS.qwen_online_route_id or FLAGS.route or "online")
     # --bon_critic_rollout_chunk state: same idea as the Gemini rollout state above, but
@@ -3452,18 +3443,12 @@ def run_online_carla(
         """
         brake_chunk = np.zeros((1,) + chunks_np.shape[1:], dtype=chunks_np.dtype)
         chunks_np = np.concatenate([chunks_np, brake_chunk], axis=0)
-        # Keep this synthetic label in-distribution for the raw-commentary critic.
-        # This exact wording occurs frequently in the commentary training corpus.
         brake_label = "Follow the route. Remain stopped to stay behind the black car that is to the front."
-        if _qwen_selector is not None and FLAGS.bon_qwen_label_source == "subtask":
-            brake_label = "The vehicle smoothly decelerates to a stop, normally following the route."
         candidate_subtasks = candidate_subtasks + [brake_label]
         return chunks_np, candidate_subtasks
 
     def _sample_diverse_candidates(subkey, n: int) -> tuple[np.ndarray, list[str]]:
-        """Sample ``n`` candidate action chunks from the frozen pi0 base policy for
-        best-of-N. The guarded Qwen/max-attempts=1 mode uses one actor batch;
-        otherwise draws are sequential so each attempt gets a fresh checked CoT.
+        """Sample diverse action chunks for the regression or Gemini critic.
 
         For each slot beyond the first, resamples up to
         ``subtask_diversity.MAX_SAMPLE_ATTEMPTS_PER_CANDIDATE`` times and keeps
@@ -3481,36 +3466,6 @@ def run_online_carla(
         from subtask_diversity import DIVERSITY_JACCARD_THRESHOLD, diversity_score, subtask_categories
 
         max_attempts = max(1, int(FLAGS.bon_max_sample_attempts))
-        label_source = FLAGS.bon_qwen_label_source if _qwen_selector is not None else "subtask"
-        if FLAGS.bon_batch_policy_candidates and _qwen_selector is not None and max_attempts == 1:
-            from vlas.batched_candidates import (
-                BatchedCandidateValidationError,
-                sample_batched_policy_candidates,
-            )
-
-            try:
-                return sample_batched_policy_candidates(
-                    actor=steervla_actor,
-                    raw=obs_raw,
-                    rng=subkey,
-                    num_candidates=n,
-                    model_noise_dim=agent._flat_noise_dim(),
-                    env_action_dim=agent._flat_env_action_dim(),
-                    noise_scale=_vla_noise_scale,
-                    label_source=label_source,
-                    episode_index=episode_count,
-                    episode_step=episode_steps,
-                )
-            except BatchedCandidateValidationError as exc:
-                # An overflowed/empty CoT or unit/shape mismatch is recoverable by
-                # drawing the candidates through the existing checked batch-1 path.
-                # Runtime/JAX failures intentionally propagate instead of masking an
-                # unhealthy backend and pretending the optimization was successful.
-                print(
-                    f"[best-of-N] batched policy candidates invalid ({exc}); "
-                    "falling back to sequential sampling for this decision.",
-                    flush=True,
-                )
         reset_cache = getattr(getattr(agent, "vla_sample_fn", None), "reset_action_cache", None)
         reset_cache = getattr(steervla_actor, "reset_candidate_cache", reset_cache)
         chunks: list[np.ndarray] = []
@@ -3534,21 +3489,8 @@ def run_online_carla(
                     jax.numpy.asarray(agent.vla_sample_fn(obs[None], noise))
                 )
                 chunk_np = np.asarray(jax.device_get(chunk_jax[0]), dtype=np.float32)
-                if label_source == "commentary":
-                    from vlas.batched_candidates import candidate_labels
-
-                    # Match the batched path; never silently substitute the
-                    # refined action summary when raw commentary is missing.
-                    _decoded = steervla_actor.decode_last_batch_reasoning() if steervla_actor is not None else []
-                    subtask = candidate_labels(_decoded, 1, "commentary")[0]
-                else:
-                    _decoded = steervla_actor.decode_last_batch_subtasks() if steervla_actor is not None else []
-                    if _qwen_selector is not None:
-                        from vlas.batched_candidates import candidate_labels
-
-                        subtask = candidate_labels(_decoded, 1, "subtask")[0]
-                    else:
-                        subtask = _decoded[0] if _decoded else ""
+                decoded = steervla_actor.decode_last_batch_subtasks() if steervla_actor is not None else []
+                subtask = decoded[0] if decoded else ""
                 cats = subtask_categories(subtask)
                 score = diversity_score(cats, accepted_cats)
                 if score > best_score:
@@ -3686,28 +3628,11 @@ def run_online_carla(
         chunks = jax.numpy.asarray(chunks_np)
         return chunks, scores, best_idx
 
-    def _score_candidates_with_qwen(rng_key):
-        """Sample each candidate exactly once and score it with the local Qwen service."""
-        chunks_np, candidate_subtasks = _sample_diverse_candidates(rng_key, _bon_n)
-        if FLAGS.bon_include_brake_candidate:
-            chunks_np, candidate_subtasks = _append_brake_candidate(
-                chunks_np, candidate_subtasks
-            )
-        base_frame = _as_video_frame(_viz_image_from_raw(obs_raw))
-        routing_command = str(obs_raw.get("routing_command") or "follow the route")
+    def _record_flute_decision(decision):
+        chunks_np, candidate_subtasks = decision.chunks, decision.subtasks
+        base_frame, routing_command, speed = decision.frame, decision.routing_command, decision.speed
         state_vec = np.asarray(obs_raw.get("state", []), dtype=np.float32).reshape(-1)
-        speed = float(state_vec[15]) if state_vec.size > 15 else 0.0
-        result = _qwen_selector.select_candidate(
-            base_frame,
-            chunks_np,
-            candidate_subtasks,
-            routing_command,
-            speed,
-            _qwen_route_id,
-            fallback_index=len(candidate_subtasks) - 1
-            if FLAGS.bon_include_brake_candidate
-            else None,
-        )
+        result = decision.result
         if os.environ.get("QWEN_RECORD_PDM_PLAN") == "1":
             from ogbench.carla.expert_plan_record import save_query_comparison
             save_query_comparison(
@@ -3782,7 +3707,6 @@ def run_online_carla(
             f"timings={result.get('timings', {})}",
             flush=True,
         )
-        return jax.numpy.asarray(chunks_np), utility, best_idx
 
     def _current_chunk_pose() -> np.ndarray | None:
         return None if steervla_actor is None else steervla_actor._current_ego_pose()
@@ -3904,24 +3828,15 @@ def run_online_carla(
                     _gemini_rollout_step[0] = 1  # step 0 was just returned by the fresh query
                     _gemini_rollout_pose[0] = _current_chunk_pose()
                 return _bon_selected_to_action(best_chunk, subkey)
-            if _qwen_selector is not None and getattr(agent, "vla_sample_fn", None) is not None:
-                cadence = max(1, int(FLAGS.bon_qwen_cadence))
-                if _qwen_rollout_chunk[0] is not None and _qwen_rollout_step[0] < cadence:
-                    shifted = _replay_flat_chunk(
-                        _qwen_rollout_chunk[0], _qwen_rollout_step[0], _qwen_rollout_pose[0]
-                    )
-                    _qwen_rollout_step[0] += 1
-                    best_chunk = jax.numpy.asarray(shifted[None])
-                    _last_vla_chunk_holder[0] = shifted
-                    return _bon_selected_to_action(best_chunk, subkey)
-                chunks, _scores, best_idx = _score_candidates_with_qwen(subkey)
-                best_chunk = chunks[best_idx][None]
-                selected = np.asarray(best_chunk[0], dtype=np.float32)
+            if flute is not None:
+                selected, decision = flute.act(
+                    subkey, obs, obs_raw, route=_qwen_route_id, episode_count=episode_count,
+                    episode_steps=episode_steps, get_frame=lambda raw: _as_video_frame(_viz_image_from_raw(raw)),
+                )
+                if decision is not None:
+                    _record_flute_decision(decision)
                 _last_vla_chunk_holder[0] = selected
-                _qwen_rollout_chunk[0] = selected
-                _qwen_rollout_step[0] = 1
-                _qwen_rollout_pose[0] = _current_chunk_pose()
-                return _bon_selected_to_action(best_chunk, subkey)
+                return _bon_selected_to_action(jax.numpy.asarray(selected[None]), subkey)
             if _bon_online and getattr(agent, "vla_sample_fn", None) is not None:
                 _ah = int(_steervla_exec_cfg["action_horizon"]) if _steervla_exec_cfg is not None else 1
                 if (
@@ -4553,7 +4468,7 @@ def run_online_carla(
                     )
                 else:
                     try:
-                        _train_result = _qwen_selector.train_candidate(
+                        _train_result = flute.selector.train_candidate(
                             _window["frame"], _window["action"], _window["subtask"],
                             _window["routing_command"], _window["speed"], _targets,
                             _window["route"], _window["timestep"],
@@ -4574,6 +4489,8 @@ def run_online_carla(
                 f"count={traffic_violation_count} episode_total={episode_traffic_violations}",
                 flush=True,
             )
+        step_in_video = False
+        step_video_frame_index = None
         if log_images:
             should_sample_periodic = episode_steps % episode_video_every == 0
             had_collision_this_step = collision_delta > 0
@@ -4653,12 +4570,6 @@ def run_online_carla(
                 # Unconditional: inside this branch ``step_in_video`` is necessarily True
                 # (``raw_frame`` is only computed when it is).
                 episode_video_frame_index += 1
-            else:
-                # Frame extraction failed even though this step was selected for video, so
-                # clear the reservation made above — otherwise _append_trajectory_step records
-                # a video_frame_index pointing at a frame that was never appended.
-                step_in_video = False
-                step_video_frame_index = None
             if live_viewer is not None and episode_video_frames:
                 live_viewer.publish_frames(episode_video_frames, step)
         _append_trajectory_step(
@@ -5325,9 +5236,8 @@ def run_online_carla(
             _gemini_rollout_chunk[0] = None
             _gemini_rollout_step[0] = 0
             _gemini_rollout_pose[0] = None
-            _qwen_rollout_chunk[0] = None
-            _qwen_rollout_step[0] = 0
-            _qwen_rollout_pose[0] = None
+            if flute is not None:
+                flute.reset()
             _qwen_online_window[0] = None
             _bon_rollout_chunk[0] = None
             _bon_rollout_step[0] = 0
@@ -7307,19 +7217,27 @@ def main(_):
 
     config = FLAGS.agent
     agent_name = config.get("agent_name")
-    if agent_name not in agents:
-        supported = ", ".join(agents)
+    if agent_name not in (*agents, "flute"):
+        supported = ", ".join((*agents, "flute"))
         raise ValueError(f"Unsupported CARLA agent {agent_name!r}. Supported agents: {supported}")
+    if agent_name == "flute":
+        if any((FLAGS.bon_critic_ckpt, FLAGS.bon_gemini_select, FLAGS.bon_online_critic,
+                FLAGS.expert_debug, FLAGS.expert_recover_debug, FLAGS.qgf_critic_ckpt,
+                FLAGS.restore_path, FLAGS.pretrained_critic)):
+            raise ValueError("FLUTE is a frozen Qwen-selected policy and cannot use agent training or critic overrides.")
+        if str(config.get("online_training_mode", "rl")) != "rl":
+            raise ValueError("FLUTE requires --train-mode rl for rollout.")
+        FLAGS.enable_updates = False
     if str(config.get("online_training_mode", "")).strip().lower() == "grpo_hl":
         _run_grpo_entry(config)
     elif agent_name == "sac_residual":
         _run_residual_entry(config)
     else:
-        _run_dsrl_entry(config)
+        _run_online_entry(config)
 
 
-def _run_dsrl_entry(config):
-    """DSRL / generic online CARLA RL entry (SteerVLA noise-actor, coaches, DAgger, VLM, ...)."""
+def _run_online_entry(config):
+    """Run policy inference or online training through the shared CARLA rollout loop."""
     wandb_mode = _resolve_wandb_mode()
 
     def _slug(s: str) -> str:
@@ -7492,6 +7410,17 @@ class CarlaSession:
     exec_cfg: Optional[dict]
 
 
+def _make_flute_agent(config, actor, sample_fn):
+    if actor is None or sample_fn is None:
+        raise ValueError("FLUTE requires a SteerVLA actor.")
+    return FluteAgent(
+        config, actor, sample_fn, url=FLAGS.qwen_bon_url, num_candidates=FLAGS.bon_num_candidates,
+        cadence=FLAGS.bon_qwen_cadence, label_source=FLAGS.bon_qwen_label_source,
+        max_attempts=FLAGS.bon_max_sample_attempts, batch_candidates=FLAGS.bon_batch_policy_candidates,
+        include_brake=FLAGS.bon_include_brake_candidate,
+    )
+
+
 def build_carla_session(config, env, exec_cfg: Optional[dict] = None) -> CarlaSession:
     """Construct the agent + SteerVLA actor + SigLIP encoder for an already-built CARLA env.
 
@@ -7594,6 +7523,18 @@ def build_carla_session(config, env, exec_cfg: Optional[dict] = None) -> CarlaSe
         raise ValueError(
             "CARLA env must return a Dict observation with 'state' and 'image'; "
             f"got {type(obs_dict).__name__}."
+        )
+
+    if config["agent_name"] == "flute":
+        _configure_jax_training_device(tr_rank)
+        raw_holder = {"obs": obs_dict, "next_obs": obs_dict}
+        sample_fn, actor = _build_vla_sample_fn(
+            steervla_cfg, raw_holder, training_gpu_rank=tr_rank,
+            noise_scale=float(config.get("noise_scale", 1.0)),
+        )
+        return CarlaSession(
+            env, _make_flute_agent(config, actor, sample_fn), actor, raw_holder, obs_dict,
+            "state", image_encoder, None, False, exec_cfg,
         )
 
     siglip_encoder = None

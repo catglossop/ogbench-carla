@@ -89,13 +89,13 @@ Set `STEERVLA_HL_REPLAY_ROOT` if you have an offline high-level replay pool. HAR
 
 ### FLUTE candidate selection
 
-Start the critic using the [FLUTE setup instructions](FLUTE/README.md), then run a frozen policy with candidate selection enabled.
+Start the critic using the [FLUTE setup instructions](FLUTE/README.md), then run the FLUTE agent. It samples candidates from the frozen driving policy and executes the chunk selected by Qwen.
 
 ```bash
 ./run_carla.sh --agent-config impls/configs/simlingo_steervla_qwen_bon_eval_config.py \
   --route generalization-wall-1097 --train-mode rl --critic-mode none \
   --eval-only true --enable-updates false --train-gpu 0 --render-adapter 0 \
-  --bon-qwen-select true --qwen-bon-url http://127.0.0.1:18765 \
+  --qwen-bon-url http://127.0.0.1:18765 \
   -- --bon_qwen_label_source=subtask
 ```
 

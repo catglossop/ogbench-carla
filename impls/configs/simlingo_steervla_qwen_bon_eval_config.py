@@ -1,22 +1,35 @@
-"""Rollout-only hierarchical InternVL2 SteerVLA for Qwen Best-of-N evaluation."""
+"""Frozen InternVL2 policy with FLUTE best-of-N candidate selection."""
+
+from ml_collections import ConfigDict
 
 from configs.simlingo_steervla_cast_relabel_train_config import apply_simlingo_steervla
-from configs.steervla_dsrl_config import get_config as get_dsrl_config
 
 
 def get_config():
-    config = get_dsrl_config()
-    config.enable_updates = False
-    config.enable_updates_rl = False
-    config.enable_updates_bc = False
-    config.enable_updates_bc_hl = False
-    config.warmup_steps = 0
-    config.language_feedback.source = "expert"
-    config.language_feedback.expert_mode = "none"
-
+    config = ConfigDict(
+        dict(
+            agent_name="flute",
+            online_training_mode="rl",
+            observation_mode="state",
+            enable_updates=False,
+            training_gpu_rank=0,
+            warmup_steps=0,
+            noise_scale=1.0,
+            action_horizon=10,
+            actor_action_dim=32,
+            vla_action_horizon=10,
+            vla_action_dim=4,
+            steervla=dict(
+                enabled=True,
+                action_horizon=10,
+                action_dim=4,
+                use_pi_action_chunk_for_env=True,
+                output_action_format="DELTA_XY_T_DELTA_XY_SPACE",
+                actions_per_cot=5,
+                proprio_norm=False,
+            ),
+        )
+    )
     actor = apply_simlingo_steervla(config.steervla)
     actor.cot_temperature = 1.0
-    actor.actions_per_model_query = 3
-    actor.actions_per_cot = 5
-    actor.proprio_norm = False
     return config
