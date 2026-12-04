@@ -42,35 +42,8 @@ sys.stdout = sys.stderr  # Python-level redirect
 
 _IMPLS_ROOT = Path(__file__).resolve().parent
 _REPO_ROOT = _IMPLS_ROOT.parent
-_REBUTTAL_ROOT = _REPO_ROOT / "simlingo-rebuttal"
-
-_CARLA_ROOT = os.environ.get("CARLA_ROOT", "/home/celinet/VLA_driving/software")
-
-# leaderboard_evaluator.get_weather_id() reads ${WORK_DIR}/leaderboard/data/weather.xml.
-# simlingo-rebuttal/leaderboard/data/weather.xml is the correct copy.
-os.environ.setdefault("WORK_DIR", str(_REBUTTAL_ROOT))
-os.environ.setdefault("CARLA_ROOT", _CARLA_ROOT)
-# Bench2Drive RouteScenario discovers scenario classes by globbing
-# ${SCENARIO_RUNNER_ROOT}/srunner/scenarios/*.py.  Do not inherit a generic
-# ScenarioRunner root here: it may not contain Bench2Drive-specific scenarios
-# such as MergerIntoSlowTrafficV2.
-os.environ["SCENARIO_RUNNER_ROOT"] = str(_REBUTTAL_ROOT / "Bench2Drive" / "scenario_runner")
-
-for _p in [
-    str(_REPO_ROOT),
-    str(_IMPLS_ROOT),
-    str(_REBUTTAL_ROOT),
-    str(_REBUTTAL_ROOT / "leaderboard" / "leaderboard"),
-    str(_REBUTTAL_ROOT / "leaderboard"),
-    str(_REBUTTAL_ROOT / "scenario_runner"),
-    str(_REBUTTAL_ROOT / "Bench2Drive" / "leaderboard" / "leaderboard"),
-    str(_REBUTTAL_ROOT / "Bench2Drive" / "leaderboard"),
-    str(_REBUTTAL_ROOT / "Bench2Drive" / "scenario_runner"),
-    # CARLA PythonAPI agents (global_route_planner etc.)
-    str(Path(_CARLA_ROOT) / "PythonAPI" / "carla"),
-]:
-    if os.path.exists(_p) and _p not in sys.path:
-        sys.path.insert(0, _p)
+# The simulator interpreter installs Bench2Drive and Fail2Drive directly.
+sys.path.insert(0, str(_REPO_ROOT))
 
 from absl import app, flags
 
@@ -81,7 +54,7 @@ flags.DEFINE_integer("gpu_rank", None,
                      "CARLA rendering GPU rank. Default: use carla_config's gpu_rank.")
 flags.DEFINE_enum("leaderboard_agent", "simlingo", ["simlingo", "config"],
                   "Leaderboard observation agent: 'simlingo' forces the SimLingo camera "
-                  "(rgb_simlingo only, used by main_carla_simlingo.py); 'config' keeps the "
+                  "(rgb_simlingo only); 'config' keeps the "
                   "agent from carla_config.yaml (default observation_only, which registers "
                   "rgb_front — required for SteerVLA policy images via main_carla.py).")
 flags.DEFINE_string("carla_root", "/home/celinet/VLA_driving/software",
@@ -137,7 +110,7 @@ def _add_ego_pose_to_info(env, info: Dict[str, Any]) -> None:
     `info` dict, for offline critic-pretraining data collection (pretrain_critic.py's
     _waypoints_action needs ego_matrix per frame). These aren't scalar, so they must be
     added *after* the safe_info scalar-only filter runs, not before -- CarlaEnvProxy's
-    step()/reset()/step_expert() (main_carla_simlingo.py) pass `info` through to the
+    step()/reset()/step_expert() pass `info` through to the
     client verbatim with no additional filtering, so anything placed here survives the
     wire round-trip without needing any client-side changes.
     """

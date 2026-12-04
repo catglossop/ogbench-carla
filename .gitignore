@@ -19,3 +19,7 @@ wandb/
 leaderboard_runs/
 # Generated temp configs + carla_job.sh bookkeeping/logs (see CLAUDE.md).
 .run_carla/
+.venv*/
+.pytest_cache/
+live_results.txt
+*.log

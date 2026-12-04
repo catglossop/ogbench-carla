@@ -1,0 +1,7 @@
+{
+  "crash": "Judge physical contact during the next 2.5 seconds covered by the complete proposed action. Consider the surrounding road, obstacles, and how nearby vehicles and people may move during that interval. Use the footprint positions together with their times; proximity by itself does not establish contact. Do not extend the prediction beyond the action window.",
+  "offroad": "Judge whether the moving vehicle center leaves the closest driving or parking lane envelope during the complete next2.5seconds. The envelope extends half the lane width plus0.5m from lane center. Parking lanes count as road; footprint corners alone crossing a line do not establish this event.",
+  "traffic_violation": "Judge actual red-light running or crossing a stop-sign-controlled junction without the required stop. Approaching a traffic control or waiting at it is not itself a violation.",
+  "goal": "Judge successful achievement of the instructed route goal. Collision avoidance and small forward movement alone do not establish goal achievement.",
+  "progress": "Read the complete timed trajectory. Judge whether it advances more than one meter along the proposed path. Use the action\u2019s travel distances; the visual openness of the road and safety of stopping do not determine progress."
+}

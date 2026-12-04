@@ -9,13 +9,14 @@ set SimLingo training did (LoRA + vision tower).
     ./run_carla.sh --agent-config impls/configs/simlingo_steervla_cast_relabel_train_config.py \\
       --train-gpu 0 --hl-gpu 1 --render-adapter 4 ...
 
-Needs ``uv sync --extra all-gpu --extra simlingo`` and, for replay, a pool from
+Needs ``uv sync --extra steervla --extra simlingo`` and, for replay, a pool from
 ``impls/vlas/extract_simlingo_hl_replay.py``.
 """
 
+import os
+
 from configs.steervla_cast_relabel_train_config import get_config as get_cast_relabel_train_config
 
-_CKPT_ROOT = "/raid/users/celine/steervla-ckpts"
 # HL update cadence of the b2d/f2d sweeps (steervla_cast_relabel_hl200x10_adaptive_config.py):
 # 10 gradient steps every 200 env steps.
 HL_UPDATE_EVERY_ENV_STEPS = 200
@@ -27,9 +28,9 @@ ACTIONS_PER_MODEL_QUERY = 3
 def apply_simlingo_steervla(s):
     """Point a ``config.steervla`` block at the SimLingo HL -> LL policy (shared with the residual config)."""
     s.vla = "simlingo_steervla"
-    s.simlingo_source_root = "/raid/users/surya/simlingo-steervla"
-    s.hl_checkpoint = f"{_CKPT_ROOT}/2026_05_24_06_52_33_simlingo_seed1_bellman/checkpoints/epoch=019.ckpt"
-    s.ll_checkpoint = f"{_CKPT_ROOT}/2026_05_23_21_39_41_simlingo_ll_vla_meta_conditioned/checkpoints/epoch=029.ckpt"
+    s.simlingo_source_root = os.environ.get("SIMLINGO_SOURCE_ROOT", "")
+    s.hl_checkpoint = os.environ.get("STEERVLA_HL_CHECKPOINT", "")
+    s.ll_checkpoint = os.environ.get("STEERVLA_LL_CHECKPOINT", "")
     # main_carla's generic "is a VLA configured" gate; OpenPI-only keys are unused by this actor.
     s.checkpoint = s.hl_checkpoint
     s.actor_config = ""
@@ -65,7 +66,7 @@ def get_config():
 
     # Replay: SimLingo HL training frames (build once with extract_simlingo_hl_replay.py). Missing pools
     # only warn and fall back to online-only.
-    s.hl_replay_root = "/raid/users/cglossop/simlingo_hl_pools"
+    s.hl_replay_root = os.environ.get("STEERVLA_HL_REPLAY_ROOT", "")
     # The kl005 run split its 0.5 replay share 0.4 SimLingo / 0.1 simplified-reasoning across OpenPI pools;
     # the SimLingo HL pool (simplified reasoning, SimLingo targets) takes the whole share here.
     s.hl_replay_pools = [dict(name="simlingo_hl_simplified", weight=0.5)]

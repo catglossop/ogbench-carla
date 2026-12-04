@@ -4,15 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
-# Machine-specific: override by exporting CARLA_ROOT (see ogbench/carla/README.md,
-# "Machine-specific settings"). We warn rather than silently substituting a path from
-# somebody else's box, which only produces a confusing import error later.
-export CARLA_ROOT="${CARLA_ROOT:-/raid/users/${USER}/carla}"
-CARLA_ROOT="${CARLA_ROOT%/}"  # strip trailing slash
-export CARLA_ROOT
-if [[ ! -d "$CARLA_ROOT" ]]; then
-  echo "[run_carla.sh] WARNING: CARLA_ROOT=${CARLA_ROOT} does not exist. Export CARLA_ROOT." >&2
-fi
+export CARLA_ROOT="${CARLA_ROOT:-${CARLA_0915_ROOT:-}}"
 
 ROUTE="parking-cut-in-001"
 ONLINE_STEPS="50000"
@@ -23,14 +15,7 @@ EXPERT_DEBUG="false"
 EXPERT_RECOVER_DEBUG="false"
 WANDB_MODE="${WANDB_MODE:-online}"
 
-# Keep model/checkpoint caches and run artifacts off the home filesystem. Each can still
-# be overridden explicitly by the caller.
-export OPENPI_DATA_HOME="${OPENPI_DATA_HOME:-/raid/users/${USER}/openpi}"
-export HF_HOME="${HF_HOME:-/raid/users/${USER}/huggingface}"
-export TORCH_HOME="${TORCH_HOME:-/raid/users/${USER}/cache/torch}"
-export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/raid/users/${USER}/cache/xdg}"
-export OGBENCH_SAVE_DIR="${OGBENCH_SAVE_DIR:-/raid/users/${USER}/carla_exps}"
-mkdir -p "$OPENPI_DATA_HOME" "$HF_HOME" "$TORCH_HOME" "$XDG_CACHE_HOME" "$OGBENCH_SAVE_DIR"
+export OGBENCH_SAVE_DIR="${OGBENCH_SAVE_DIR:-$ROOT_DIR/exp}"
 
 TRAIN_GPU_RANK="2"
 SIM_GPU_RANK=""  # defaults to TRAIN_GPU_RANK below
@@ -213,7 +198,7 @@ Options:
   --max-retries N           Auto-restart+resume after a CARLA crash. Default: 50 (0 disables)
   --exp-name NAME           Fixed W&B/artifact run name. Default: route + seed + timestamp.
 
-  --agent-config PATH       Base agent config. Default: impls/configs/pi0_residual_sac_config.py
+  --agent-config PATH       Base agent config. Default: impls/configs/steervla_dsrl_config.py
   --carla-config PATH       Base CARLA yaml. Default: impls/configs/carla_config.yaml
   --max-episode-steps N     Override CARLA's per-episode step cap (0 = no cap).
   --steervla-checkpoint PATH  Override config.steervla.checkpoint (deploy a relabelled ckpt).
@@ -449,6 +434,9 @@ case "$TRAIN_MODE" in
     ;;
 esac
 
+: "${CARLA_ROOT:?Set CARLA_ROOT to the packaged simulator directory}"
+mkdir -p "$OGBENCH_SAVE_DIR"
+
 # OPT-IN: run the CARLA env against a separate 0.9.15 server + .venv-carla-0915
 # subprocess, which avoids CARLA 0.9.16 segfaults on Town12/Town13 and the associated
 # wire-protocol mismatch. The main JAX training process stays on Python 3.11 (.venv);
@@ -561,8 +549,7 @@ def get_config():
     if "steervla" in config:
         if _STEERVLA_CKPT != "":
             config.steervla.checkpoint = _STEERVLA_CKPT
-            if str(config.steervla.get("vla", "steervla")) == "simlingo_steervla":
-                # SimLingo reloads only the (trained) HL; the LL stays at steervla.ll_checkpoint.
+            if config.steervla.get("vla") == "simlingo_steervla":
                 config.steervla.hl_checkpoint = _STEERVLA_CKPT
         if _ACTOR_CONFIG != "":
             config.steervla.actor_config = _ACTOR_CONFIG
@@ -609,7 +596,7 @@ $( [[ -n "$BON_CRITIC_CKPT" || "$BON_ONLINE_CRITIC" == "true" || "$BON_GEMINI_SE
     return config
 EOF
 
-uv run python - <<EOF
+GIT_LFS_SKIP_SMUDGE=1 uv run --locked --extra steervla --extra simlingo python - <<EOF
 from pathlib import Path
 import yaml
 
@@ -634,7 +621,7 @@ EOF
 # to point Fail2Drive routes at a separate 0.9.15 install). By default the
 # vanilla 0.9.16 install ships the Fail2Drive asset packs we copied in, so we
 # leave CARLA_ROOT alone and both benchmarks talk to the same server.
-ROUTE_SOURCE="$(uv run python -c "from ogbench.carla.route_registry import find_route; print(find_route('${ROUTE}').source)" 2>/dev/null || true)"
+ROUTE_SOURCE="$(GIT_LFS_SKIP_SMUDGE=1 uv run --locked --extra steervla --extra simlingo python -c 'import sys; from ogbench.carla.route_registry import find_route; print(find_route(sys.argv[1]).source)' "$ROUTE")"
 if [[ "$ROUTE_SOURCE" == "fail2drive" && -n "$FAIL2DRIVE_CARLA_ROOT" ]]; then
   if [[ ! -d "$FAIL2DRIVE_CARLA_ROOT" ]]; then
     echo "[run_carla.sh] WARNING: FAIL2DRIVE_CARLA_ROOT=${FAIL2DRIVE_CARLA_ROOT} doesn't exist; not switching CARLA_ROOT." >&2
@@ -661,7 +648,7 @@ echo "[run_carla.sh] save_video_local=${SAVE_VIDEO_LOCAL}"
 
 # Export rather than prefixing the invocation: the run now happens inside the crash-supervisor
 # loop below, so a one-shot `VAR=... cmd` prefix here would only have applied to the next echo.
-export PYTHONPATH="${CARLA_ROOT}/PythonAPI/carla:${ROOT_DIR}/simlingo-rebuttal${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${CARLA_ROOT}/PythonAPI/carla${PYTHONPATH:+:$PYTHONPATH}"
 
 echo "[run_carla.sh] agent_config=${BASE_AGENT_CFG}${STEERVLA_CKPT:+ steervla_checkpoint=${STEERVLA_CKPT}}${ACTOR_CONFIG:+ actor_config=${ACTOR_CONFIG}}"
 echo "[run_carla.sh] enable_updates=${ENABLE_UPDATES} base_only=${BASE_ONLY:-<config default>} state_encoder=${STATE_ENCODER:-<config default>}${RLT_CHECKPOINT:+ rlt_checkpoint=${RLT_CHECKPOINT}}"
@@ -695,7 +682,7 @@ while :; do
   # like a completed run.
   rm -f "$DONE_MARKER" 2>/dev/null || true
   set +e
-  WANDB_MODE="${WANDB_MODE}" uv run python impls/main_carla.py \
+  WANDB_MODE="${WANDB_MODE}" GIT_LFS_SKIP_SMUDGE=1 uv run --locked --extra steervla --extra simlingo python impls/main_carla.py \
       --agent="${AGENT_CFG_TMP}" \
     --carla_config="${CARLA_CFG_TMP}" \
     --route="${ROUTE}" \

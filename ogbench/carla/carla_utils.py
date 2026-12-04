@@ -47,6 +47,7 @@ or:
 from __future__ import annotations
 
 import atexit
+import fcntl
 import math
 import os
 import signal
@@ -82,45 +83,7 @@ ensure_carla_python_api_on_path()
 
 
 def warn_if_carla_root_mismatched(route_source: str, cfg: Dict[str, Any]) -> None:
-    """Log a clear warning if the active CARLA install can't serve this route's assets.
-
-    Fail2Drive routes reference static props (``brickwall``, ``walkingkid``,
-    ``ampel`` etc.) that vanilla CARLA 0.9.16 doesn't ship — those scenarios
-    silently fail to spawn the intended obstacle. ``run_simlingo_fail2drive.sh``
-    switches ``CARLA_ROOT`` automatically; this catches the case where someone
-    invoked the script directly without doing that.
-    """
-    if route_source != "fail2drive":
-        return
-    f2d_root = cfg.get("fail2drive_carla_root")
-    if not f2d_root:
-        return
-    current_root = os.environ.get("CARLA_ROOT", "")
-    current_api = os.environ.get("CARLA_PYTHON_API_ROOT", "")
-    f2d_root_resolved = str(Path(str(f2d_root)).expanduser().resolve())
-    if (
-        current_root
-        and Path(current_root).resolve() != Path(f2d_root_resolved)
-        and not current_api.startswith(f2d_root_resolved)
-    ):
-        print(
-            f"\033[93m[fail2drive] WARNING: route is from Fail2Drive but CARLA_ROOT="
-            f"{current_root!r} is not the Fail2Drive install ({f2d_root_resolved!r}). "
-            f"Assets like static.prop.brickwall / walkingkid may be missing — set "
-            f"CARLA_ROOT={f2d_root_resolved} (and relaunch the CARLA server from there).\033[0m"
-        )
-
-
-
-def warn_if_carla_root_mismatched(route_source: str, cfg: Dict[str, Any]) -> None:
-    """Log a clear warning if the active CARLA install can't serve this route's assets.
-
-    Fail2Drive routes reference static props (``brickwall``, ``walkingkid``,
-    ``ampel`` etc.) that vanilla CARLA 0.9.16 doesn't ship — those scenarios
-    silently fail to spawn the intended obstacle. ``run_simlingo_fail2drive.sh``
-    switches ``CARLA_ROOT`` automatically; this catches the case where someone
-    invoked the script directly without doing that.
-    """
+    """Warn when an explicit Fail2Drive asset root differs from the active server."""
     if route_source != "fail2drive":
         return
     f2d_root = cfg.get("fail2drive_carla_root")
@@ -245,8 +208,7 @@ def format_routing_command(
 ) -> str:
     """Render the routing instruction in SimLingo's training grammar.
 
-    Ported verbatim from simlingo's ``eval_route_as == 'command'`` branch (kept in this repo at
-    ``ogbench/carla/carla.py``), because that is what produced the ``routing_command`` strings the
+    Matches the SimLingo command format used in training. It produced the routing strings the
     SteerVLA checkpoint was fine-tuned on. Two forms, and the trailing clause is the part this env
     used to drop:
 
@@ -276,10 +238,7 @@ DEFAULT_COLLISION_EVENT_PENALTY = -20.0  # legacy: applied while contact is acti
 DEFAULT_COLLISION_CONTACT_PENALTY = None  # float | None; if None, uses legacy collision_event_penalty
 DEFAULT_OUTSIDE_ROUTE_EVENT_PENALTY = -20.0
 DEFAULT_TRAFFIC_VIOLATION_PENALTY = -20.0  # per new RunningStop or RunningRedLight event
-# Dense progress reward = weight * route_progress_delta / 100 (see _compute_reward_and_info).
-# NOTE: routing-commands carried 10.0 while master rewrote the formula to divide by 100;
-# those two changes merged without a conflict. Pinned back to 5.0 -- see ogbench/carla/README.md
-# ("Reward settings") before changing, and re-check any critic checkpoint trained at another scale.
+# Dense progress reward = weight * route_progress_delta / 100.
 DEFAULT_PROGRESS_REWARD_WEIGHT = 5.0
 DEFAULT_TERMINATE_ON_INFRACTION = False
 DEFAULT_MAX_EPISODE_STEPS = 4000
@@ -303,19 +262,21 @@ def _find_free_port(starting_port: int, span: int = 1) -> int:
     """
     port = max(int(starting_port), 1)
     span = max(int(span), 1)
-    while True:
+    while port + span - 1 <= 65535:
         socks: list[socket.socket] = []
         try:
             for offset in range(span):
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.bind(("localhost", port + offset))
                 socks.append(s)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("localhost", port + offset))
             return port
         except OSError:
             port += 1
         finally:
             for s in socks:
                 s.close()
+    raise RuntimeError(f"No free TCP port block of size {span} starting at {starting_port}")
 
 
 def _display_lock_path(display_num: int) -> Path:
@@ -331,11 +292,13 @@ def _clear_stale_display_lock(display_num: int) -> None:
         pid = int(lock.read_text().strip())
         os.kill(pid, 0)
         return
-    except (ProcessLookupError, PermissionError, ValueError, OSError):
+    except (ProcessLookupError, ValueError):
         try:
             lock.unlink()
         except OSError:
             pass
+    except OSError:
+        pass
 
 
 def _find_free_display_num(start: int = 10, end: int = 100) -> int:
@@ -587,10 +550,6 @@ def _emergency_carla_shutdown(signum: int, _frame: Any) -> None:
     try:
         if env is not None:
             env._kill_carla_subprocesses()
-            CarlaBench2DriveWrapper._kill_stale_carla_processes(
-                rpc_port=int(env.carla_config.get("port", 0) or 0),
-                x_display_num=int(env.carla_config.get("x_display_num", 0) or 0),
-            )
     except Exception:
         pass
     # Hard exit: do not wait for JAX/CUDA threads during normal interpreter shutdown.
@@ -613,18 +572,29 @@ def _install_emergency_carla_cleanup() -> None:
 class IsolatedLeaderboardEvaluator(LeaderboardEvaluator):
     """Leaderboard evaluator variant that honors explicit per-instance launch args."""
 
-    def _setup_simulation(self, args):
+    def __init__(self, config, statistics_manager):
+        try:
+            super().__init__(config, statistics_manager)
+        except BaseException:
+            self.kill_subprocesses()
+            raise
+
+    def _launch_server(self, args):
         self.carla_path = os.environ["CARLA_ROOT"]
 
         rpc_port = int(getattr(args, "port", 0) or 0)
         if rpc_port <= 0:
-            # Reserve rpc + the two streaming ports (rpc+1, rpc+2) as one free block.
+            # Find room for RPC and the two streaming ports.
             rpc_port = _find_free_port(2000, span=3)
+        elif _find_free_port(rpc_port, span=3) != rpc_port:
+            raise RuntimeError(f"CARLA RPC or streaming port is in use near {rpc_port}")
         args.port = rpc_port
 
         display_num = int(getattr(args, "x_display_num", 0) or 0)
         if display_num > 0:
             _clear_stale_display_lock(display_num)
+            if _display_lock_path(display_num).exists():
+                raise RuntimeError(f"X display :{display_num} is in use")
         else:
             display_num = _find_free_display_num()
 
@@ -650,6 +620,8 @@ class IsolatedLeaderboardEvaluator(LeaderboardEvaluator):
         )
         atexit.register(self.kill_subprocesses)
         time.sleep(2)
+        if self.xvfb.poll() is not None:
+            raise RuntimeError(f"Xvfb failed to start on display :{display_num}")
 
         carla_env = _carla_subprocess_env(display_num, sim_gpu_rank)
 
@@ -694,8 +666,6 @@ class IsolatedLeaderboardEvaluator(LeaderboardEvaluator):
         max_boot_s = max(60, int(os.environ.get("CARLA_BOOT_TIMEOUT", "180")))
         print(f"[carla] waiting up to {max_boot_s}s for UE4 RPC on port {rpc_port}...", flush=True)
         boot_start = time.time()
-        client = None
-        client_timeout = args.timeout if args.timeout else self.client_timeout
         while time.time() - boot_start < max_boot_s:
             elapsed = int(time.time() - boot_start)
             if self.server.poll() is not None:
@@ -709,7 +679,6 @@ class IsolatedLeaderboardEvaluator(LeaderboardEvaluator):
                 probe = carla.Client(args.host, rpc_port)
                 probe.set_timeout(2.0)
                 probe.get_server_version()
-                client = probe
                 print(f"[carla] RPC ready after {elapsed}s", flush=True)
                 break
             except Exception:
@@ -725,6 +694,19 @@ class IsolatedLeaderboardEvaluator(LeaderboardEvaluator):
                 f"(server {status}); see {_carla_log_path}. If nvidia-smi shows ERR! on a "
                 f"GPU, reset it or reboot.\n{tail}"
             )
+
+    def _setup_simulation(self, args):
+        # Auto-selected ports and displays are only claimed once both subprocesses
+        # have booted. Serialize that section for simultaneous runs by this user.
+        if not args.port or not args.x_display_num:
+            lock_dir = Path.home() / ".cache" / "ogbench"
+            lock_dir.mkdir(parents=True, exist_ok=True)
+            with (lock_dir / "carla-launch.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self._launch_server(args)
+        else:
+            self._launch_server(args)
+        rpc_port = args.port
 
         attempts = 0
         num_max_restarts = 20
@@ -771,6 +753,8 @@ class IsolatedLeaderboardEvaluator(LeaderboardEvaluator):
         tm_port = int(getattr(args, "traffic_manager_port", 0) or 0)
         if tm_port <= 0:
             tm_port = _find_free_port(8000)
+        elif _find_free_port(tm_port) != tm_port:
+            raise RuntimeError(f"CARLA Traffic Manager port {tm_port} is in use")
         args.traffic_manager_port = tm_port
 
         attempts = 0
@@ -1722,94 +1706,16 @@ class CarlaBench2DriveWrapper(gymnasium.Env):
             raise RuntimeError("Call setup() before reset() or step().")
         return self._evaluator
 
-    @staticmethod
-    def _kill_stale_carla_processes(
-        rpc_port: Optional[int] = None,
-        x_display_num: Optional[int] = None,
-        tm_port: Optional[int] = None,
-    ) -> None:
-        """Kill only the CARLA/Xvfb processes for this instance's launch args.
-
-        When the training process dies via C++ abort() (SIGABRT from msgpack
-        type_error → terminate()), Python's atexit handlers never fire, so the
-        LeaderboardEvaluator's registered os.killpg calls are skipped.  Orphan
-        CarlaUE4.sh and Xvfb processes then consume GPU memory and hold Xvfb
-        display locks, destabilizing the next training run's CARLA server.
-
-        Also removes stale /tmp/.X{N}-lock files for dead Xvfb instances so the
-        leaderboard's display-number picker (which scans :10–:99) doesn't exhaust
-        all display numbers after repeated crashes.
-
-        ``tm_port``: if set, any process listening on this TCP port (typically
-        an orphaned carla_env_server holding the Traffic Manager port open) is
-        killed before a new CARLA server is started.  Without this cleanup, the
-        new CARLA's TM fails to bind the port and retries for minutes before
-        raising RuntimeError.
-        """
-        import subprocess as _sp
-        import glob as _glob
-        if rpc_port is not None:
-            _sp.run(
-                ["pkill", "-9", "-f", f"CarlaUE4.*-carla-rpc-port={int(rpc_port)}"],
-                capture_output=True,
-            )
-            time.sleep(1)
-        if tm_port is not None:
-            # Kill any process (typically an old carla_env_server) that is still
-            # listening on the TM port — fuser sends SIGKILL and ignores errors.
-            _sp.run(["fuser", "-k", f"{int(tm_port)}/tcp"], capture_output=True)
-            time.sleep(1)
-        if x_display_num is not None and int(x_display_num) > 0:
-            _sp.run(["pkill", "-9", "-f", f"Xvfb :{int(x_display_num)}"], capture_output=True)
-            time.sleep(1)
-            _clear_stale_display_lock(int(x_display_num))
-        # Remove lock files for dead Xvfb instances.
-        for lock in _glob.glob("/tmp/.X*-lock"):
-            try:
-                with open(lock) as f:
-                    pid = int(f.read().strip())
-                # Check if the process is still alive.
-                os.kill(pid, 0)
-            except (ProcessLookupError, PermissionError, ValueError, OSError):
-                try:
-                    os.remove(lock)
-                except OSError:
-                    pass
-        time.sleep(1)
-
     def setup(self) -> None:
         """Instantiate ``LeaderboardEvaluator`` and swap in :class:`SteppableScenarioManager`."""
         _install_emergency_carla_cleanup()
         _register_carla_env_for_emergency_cleanup(self)
-        self._kill_stale_carla_processes(
-            rpc_port=int(self.carla_config.get("port", 0) or 0),
-            x_display_num=int(self.carla_config.get("x_display_num", 0) or 0),
-            tm_port=int(self.carla_config.get("traffic_manager_port", 0) or 0) or None,
-        )
         self._args = carla_config_to_args(self.carla_config, self.route_entry)
         self._base_agent_config = self._args.agent_config
         statistics_manager = StatisticsManager(
             self._args.checkpoint, self._args.debug_checkpoint
         )
-        prev_cuda_visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES")
-        os.environ["CUDA_VISIBLE_DEVICES"] = str(self._args.gpu_rank)
-        # Force NVIDIA-only Vulkan ICD so -graphicsadapter=N maps to physical GPU N.
-        # Without this, llvmpipe and other ICDs shift the Vulkan device indices, causing
-        # UE4's render thread to select the wrong GPU or fail to initialize.
-        # Portable: probes the known distro locations rather than hardcoding one
-        # (/usr/share/vulkan/... vs /etc/vulkan/...). See ogbench/carla/README.md.
-        _NVIDIA_VK_ICD = _resolve_nvidia_vk_icd()
-        prev_vk_icd = os.environ.get("VK_ICD_FILENAMES")
-        os.environ["VK_ICD_FILENAMES"] = _NVIDIA_VK_ICD
         self._evaluator = IsolatedLeaderboardEvaluator(self._args, statistics_manager)
-        if prev_cuda_visible_devices is not None:
-            os.environ["CUDA_VISIBLE_DEVICES"] = prev_cuda_visible_devices
-        else:
-            del os.environ["CUDA_VISIBLE_DEVICES"]
-        if prev_vk_icd is not None:
-            os.environ["VK_ICD_FILENAMES"] = prev_vk_icd
-        else:
-            os.environ.pop("VK_ICD_FILENAMES", None)
         self._evaluator.manager = SteppableScenarioManager(
             self._args.timeout, statistics_manager, self._args.debug
         )
@@ -1842,10 +1748,6 @@ class CarlaBench2DriveWrapper(gymnasium.Env):
                 ev.kill_subprocesses()
             except Exception:
                 pass
-        self._kill_stale_carla_processes(
-            rpc_port=int(self.carla_config.get("port", 0) or 0),
-            x_display_num=int(self.carla_config.get("x_display_num", 0) or 0),
-        )
 
     def run_leaderboard(self) -> bool:
         """Full benchmark across all routes in the configured XML file (escape hatch)."""
@@ -2398,7 +2300,6 @@ class CarlaBench2DriveWrapper(gymnasium.Env):
         if self._routing_last_command in (1, 2, 3) and far_cmd_int == 4:
             # Just cleared a manoeuvre: keep naming it (without distance) and let LANEFOLLOW become
             # the follow-on, exactly as simlingo's ``eval_route_as == 'command'`` branch does
-            # (mirrored in ``ogbench/carla/carla.py``).
             self._current_routing_command = self._routing_last_command
             self._routing_include_distance = False
             self._routing_next_command = far_cmd_int
@@ -2448,7 +2349,7 @@ class CarlaBench2DriveWrapper(gymnasium.Env):
     def _build_simlingo_autopilot(self):
         """Instantiate SimLingo's privileged autopilot as the expert controller."""
         try:
-            from coaches.simlingo import AutoPilot
+            from impls.coaches.simlingo import AutoPilot
             route_index = f"{self.route_entry.scenario_name}_{self.route_entry.route_id}"
             ev = self._evaluator
             world = ev.world

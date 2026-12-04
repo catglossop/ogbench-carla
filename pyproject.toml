@@ -7,17 +7,14 @@ name = "ogbench"
 version = "1.2.1"
 requires-python = ">=3.11,<3.12"
 dependencies = [
-    "mujoco >= 3.1.6",
-    "dm_control >= 1.0.20",
-    "gymnasium[mujoco]",
-    "ml-collections>=1.0.0",
-    "wandb>=0.26.0",
-    "pytest>=9.0.3",
+    "gymnasium",
+    "numpy",
+    "pyyaml",
+    "scipy",
     "setuptools>=69,<81",
-    "carla",
-    "jax[cuda12]>=0.5.3",
-    "google-genai>=2.5.0",
-    "distrax>=0.1.5",
+    "carla==0.9.16",
+    "bench2drive @ git+https://github.com/catglossop/Bench2Drive.git@8ec4647b358f48ec76f93bb96fba68fe8bb00109",
+    "fail2drive @ git+https://github.com/catglossop/fail2drive.git@ffe9e095ab9733688b519f6affb86ea0f6e7a37a",
 ]
 authors = [
     { name = "Seohong Park" },
@@ -33,34 +30,18 @@ classifiers = ["License :: OSI Approved :: MIT License"]
 dynamic = ["description"]
 
 [project.optional-dependencies]
-train-gpu = [
-    "jax[cuda12] >= 0.4.26",
-    "flax >= 0.8.4",
-    "distrax >= 0.1.5",
-    "ml_collections",
-    "matplotlib",
+steervla = [
+    "openpi @ git+https://github.com/catglossop/steervla-pi.git@aa0e8e9babc2370a76d64704e336aca8d11faaac",
+    "jax[cuda12]>=0.5.3",
+    "flax>=0.8.4",
+    "distrax>=0.1.5",
+    "google-genai>=2.5.0",
+    "ml-collections>=1.0.0",
+    "wandb>=0.26.0",
     "moviepy",
-    "wandb",
-]
-train-tpu = [
-    "jax[tpu]",
-    "flax >= 0.8.4",
-    "distrax >= 0.1.5",
-    "ml_collections",
-    "matplotlib",
-    "moviepy",
-    "wandb", 
-]
-carla = [
-    "bench2drive @ git+https://github.com/catglossop/Bench2Drive.git",
-    "openpi @ git+https://github.com/catglossop/steervla-pi.git",
-    "fail2drive @ git+https://github.com/catglossop/fail2drive.git",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
 ]
-
-# SimLingo SteerVLA actor (impls/vlas/simlingo_steervla.py): torch SimLingo DrivingModel deps on top of
-# the torch/transformers the carla extra already resolves. Code comes from a simlingo-steervla checkout.
 simlingo = [
     "peft>=0.17,<0.18",
     "hydra-core==1.3.2",
@@ -69,16 +50,7 @@ simlingo = [
     "accelerate>=1.0",
     "ujson",
 ]
-
-dev = [
-    "ruff",
-]
-all-gpu = [
-    "ogbench[train-gpu,dev,carla]",
-]
-all-tpu = [
-    "ogbench[train-tpu,dev,carla]",
-]
+dev = ["pytest>=9.0.3", "ruff"]
 
 [project.urls]
 Home = "https://github.com/seohongpark/ogbench"

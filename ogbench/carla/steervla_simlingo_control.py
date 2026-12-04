@@ -173,7 +173,7 @@ class SimlingoStyleWaypointDecoder:
         )
         self.turn_controller = LateralPIDController(inference_mode=False)
 
-        # Matches simlingo-rebuttal/team_code/agent_simlingo.py's stuck-detector: if the
+        # Matches the SimLingo stuck detector: if the
         # PID has commanded the car to stay near-stopped for `stuck_threshold` consecutive
         # calls (regardless of *why* -- brake-ratio death-spiral, a degenerate near-zero
         # desired_speed prediction at standstill, etc.), force a `creep_throttle` burst for

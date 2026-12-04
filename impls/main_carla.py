@@ -185,7 +185,7 @@ flags.DEFINE_string(
     "save_dir",
     os.environ.get(
         "OGBENCH_SAVE_DIR",
-        os.path.join("/raid/users", os.environ.get("USER", "unknown"), "carla_exps"),
+        str(Path.cwd() / "exp"),
     ),
     "Save directory.",
 )
@@ -1004,29 +1004,8 @@ class CarlaEnvSubprocess:
         self.action_space: Any = None
 
     def setup(self):
-        rebuttal = str(self._REPO_ROOT / "simlingo-rebuttal")
-        carla_root = os.environ.get("CARLA_ROOT", "/home/celinet/VLA_driving/software")
-        # Bench2Drive leaderboard must come BEFORE simlingo-rebuttal/leaderboard.
-        # PYTHONPATH is prepended to sys.path; carla_env_server.py uses sys.path.insert(0)
-        # but skips paths already in sys.path, so PYTHONPATH order is authoritative.
-        pythonpath_parts = [
-            f"{rebuttal}/Bench2Drive/leaderboard/leaderboard",
-            f"{rebuttal}/Bench2Drive/leaderboard",
-            f"{rebuttal}/Bench2Drive/scenario_runner",
-            str(self._REPO_ROOT),
-            str(self._REPO_ROOT / "impls"),
-            rebuttal,
-            f"{rebuttal}/leaderboard/leaderboard",
-            f"{rebuttal}/leaderboard",
-            f"{rebuttal}/scenario_runner",
-            f"{carla_root}/PythonAPI/carla",
-        ]
         env = os.environ.copy()
-        existing = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = ":".join(pythonpath_parts) + (":" + existing if existing else "")
-        env["CARLA_ROOT"] = carla_root
-        env.setdefault("WORK_DIR", rebuttal)
-        env["SCENARIO_RUNNER_ROOT"] = f"{rebuttal}/Bench2Drive/scenario_runner"
+        env.pop("CARLA_PYTHON_API_ROOT", None)
 
         cmd = [self._python_exe, self._SERVER_SCRIPT, f"--route={self._route}"]
         # Keep the agent from carla_config.yaml (observation_only) — it registers the

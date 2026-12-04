@@ -2,7 +2,7 @@
 
 Each component is normalized to roughly [-1, 1]; progress, speed efficiency, and heading alignment
 are positive, while deviation, risk, and roughness components are non-positive. Weights therefore
-remain comparable and are directly configurable in ``steervla_grpo_config.py``.
+remain comparable and are directly configurable in the GRPO agent configuration.
 """
 
 from __future__ import annotations

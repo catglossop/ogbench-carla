@@ -33,8 +33,8 @@ Usage
 ``--slots`` is a comma-separated list of ``TRAIN_GPU:RENDER_ADAPTER`` pairs, one per
 concurrent worker. ``TRAIN_GPU`` indexes ``jax.devices()`` (pins the JAX device via the
 agent config's ``training_gpu_rank``); ``RENDER_ADAPTER`` is CARLA's ``-graphicsadapter``,
-whose ordering is **swapped** relative to ``nvidia-smi`` -- see the comment in
-``impls/configs/carla_config.yaml``. Ports and X displays are derived from the slot index
+whose ordering may differ from ``nvidia-smi``. The training index is local to
+``CUDA_VISIBLE_DEVICES`` when that variable is set. Ports and X displays are derived from the slot index
 using the same scheme as ``carla_job.sh`` (rpc 12000+100k, tm 18000+100k, display 30+k),
 so slots can never collide with each other or with a running ``carla_job.sh`` job at a
 different index.
@@ -372,8 +372,6 @@ def launch(slot: Slot, route: str, run_dir: Path, base_cfg: dict[str, Any],
         # Default (0) lets JAX pick a filesystem-dependent floor that can skip entries; -1
         # disables the size restriction so the big Pi0 modules are definitely cached.
         env["JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES"] = "-1"
-    # training_gpu_rank indexes jax.devices(), so every GPU must stay visible.
-    env.pop("CUDA_VISIBLE_DEVICES", None)
 
     log_f = open(log_path, "w", buffering=1)
     log_f.write(f"$ {' '.join(cmd)}\n\n")
@@ -788,9 +786,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument("--slots", default="0:1",
+    p.add_argument("--slots", default="0:0",
                    help="Comma-separated TRAIN_GPU:RENDER_ADAPTER pairs, one per worker "
-                        "(e.g. '0:1,1:0'). Default: 0:1")
+                        "(e.g. '0:1,1:0'). Default: 0:0")
     p.add_argument("--routes", default="bench2drive",
                    help="'all' | 'bench2drive' | 'fail2drive' | comma-separated route names "
                         "| @file-with-one-name-per-line. Default: bench2drive")
