@@ -951,11 +951,6 @@ def _steervla_action_execution_cfg(steervla_cfg) -> dict[str, Any] | None:
     #   ``resolve_openpi_norm_enabled`` / ``STEERVLA_ENABLE_OPENPI_NORM``) but never the fixed
     #   scaling, so the env has to -> ``normalized``.
     #
-    # ``residual`` is NOT the discriminator: every local entrypoint gets the same raw chunk from
-    # the same ``vla_sample_fn``. Keying on it left DSRL / cast_relabel / best_of_n on
-    # ``policy_output``, silently dropping the *7 -- PID desired speed came out ~7x too low and
-    # the car crawled (<1 m/s) while the residual stack on the identical checkpoint drove at
-    # ~10 m/s. See dev_testrun.md.
     action_input_space = "policy_output" if remote else "normalized"
     out = {
         "output_action_format": fmt,
@@ -2174,11 +2169,6 @@ def run_online_carla(
     # Effective per-kind gates: RL = DSRL critic/actor, BC = full DAgger imitation path,
     # HL = high-level VLM backbone update (``update_hl`` on cast_relabel data).
     rl_updates_on = enable_updates and enable_updates_rl
-    # Best-of-N selects with a frozen pretrained critic and has no noise actor, so its
-    # action-selection path is valid regardless of whether RL updates run. Keep the two
-    # concerns separate: enable_updates_rl should decide whether the critic *trains*, not
-    # whether selection happens at all.
-    _selection_needs_no_rl = str(agent_config.get("agent_name", "")) == "best_of_n"
     bc_updates_on = enable_updates and enable_updates_bc
     hl_updates_on = enable_updates and enable_updates_bc_hl
     any_updates_on = rl_updates_on or bc_updates_on or hl_updates_on
@@ -4010,18 +4000,8 @@ def run_online_carla(
                 temperature = 0.0 if _online_training_mode == "dagger_residual" else 1.0
                 return agent.sample_actions_sac_residual(obs[None], seed=subkey, temperature=temperature)
             if getattr(agent, "vla_sample_fn", None) is not None:
-                if (rl_updates_on or _selection_needs_no_rl) and hasattr(agent, "sample_actions_with_vla"):
-                    # DSRL proper: the learned noise actor picks the flow latent, so the RL
-                    # updates actually steer the executed policy. Bypassing this (as the
-                    # fixed-noise branch below does) makes ``enable_updates_rl`` a no-op on
-                    # behaviour -- the critic/actor train but never drive.
-                    #
-                    # ``_selection_needs_no_rl`` covers best-of-N, whose selection does NOT
-                    # depend on RL updates: it has no noise actor, and its critic is a frozen
-                    # pretrained ranker. Gating it on ``rl_updates_on`` forced a choice between
-                    # "best-of-N fires" and "the critic stays static", which are meant to be
-                    # independent -- and silently degraded the run to a single sample when RL
-                    # was off.
+                if rl_updates_on and hasattr(agent, "sample_actions_with_vla"):
+                    # Use the learned DSRL noise actor when RL updates are enabled.
                     return agent.sample_actions_with_vla(obs[None], seed=subkey), None
                 # Rollout-only / eval (no RL updates): the noise actor is still at its random
                 # init, so its samples are uncalibrated and near-zero-variance. Draw a bounded
@@ -7326,9 +7306,13 @@ def main(_):
         return
 
     config = FLAGS.agent
+    agent_name = config.get("agent_name")
+    if agent_name not in agents:
+        supported = ", ".join(agents)
+        raise ValueError(f"Unsupported CARLA agent {agent_name!r}. Supported agents: {supported}")
     if str(config.get("online_training_mode", "")).strip().lower() == "grpo_hl":
         _run_grpo_entry(config)
-    elif str(config.get("agent_name", "")) == "sac_residual":
+    elif agent_name == "sac_residual":
         _run_residual_entry(config)
     else:
         _run_dsrl_entry(config)
@@ -7394,8 +7378,6 @@ def _run_dsrl_entry(config):
     _run_tag = os.environ.get("CARLA_RUN_TAG", "").strip()
     _exp_name_parts = [_slug(_run_tag)] if _run_tag else []
     _exp_name_parts.append(_slug(_agent_name))
-    if _agent_name == "best_of_n":
-        _exp_name_parts.append(f"n{int(config.get('best_of_n', 10))}")
     _exp_name_parts.extend(
         [_coach_tag(), _updates_tag(), _slug(_route_name), get_exp_name(FLAGS.seed)]
     )
@@ -7664,8 +7646,7 @@ def build_carla_session(config, env, exec_cfg: Optional[dict] = None) -> CarlaSe
 
         agent_class = agents[config["agent_name"]]
         create_kwargs = {}
-        # best_of_n takes the same frozen-VLA wiring as dsrl (master 63e19f7).
-        if config["agent_name"] in ("dsrl", "best_of_n"):
+        if config["agent_name"] == "dsrl":
             vla_bundle = None
             if use_steervla_rollout:
                 vla_bundle = _build_vla_sample_fn(
@@ -7697,10 +7678,6 @@ def build_carla_session(config, env, exec_cfg: Optional[dict] = None) -> CarlaSe
                     # create_kwargs["vla_train_state"] = steervla_actor.train_state
                     create_kwargs["openpi_train_config"] = steervla_actor.train_cfg
                     create_kwargs["steervla_actor"] = steervla_actor
-
-            if config["agent_name"] == "best_of_n":
-                # Subtask -> critic language label uses SigLIP text features (shared encoder).
-                create_kwargs["siglip_encoder"] = siglip_encoder
 
         # "policy_embed" isn't one of _extract_agent_obs's modes (it's populated via
         # SteerVLAActor.ensure_policy_embedding, not the env's raw obs dict), so it needs
